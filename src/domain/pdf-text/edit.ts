@@ -1,62 +1,96 @@
 import type { Matrix, Point } from '../geometry';
 import { multiply } from '../geometry';
 import type { Operand, Operation, ParsedContent, Patch } from '../pdf-content';
-import { applyPatches, asciiBytes, encodeString, formatNumber, parseContent } from '../pdf-content';
+import {
+  applyPatches,
+  asciiBytes,
+  encodeHexString,
+  encodeString,
+  formatNumber,
+  parseContent,
+} from '../pdf-content';
 import type { PdfFontData } from './font';
 import { codeBytes, codeFor, glyphWidth, SPACE_CODE } from './font';
 import type { FontLookup, PageGlyph, PageRule, PageText } from './interpreter';
 import { interpretText } from './interpreter';
+import { texFamily } from './glyphNames';
+import type { LineUnit, Script, TextLayout, TextLine, Vector } from './layout';
+import { layoutText } from './layout';
 
-/** Replace the glyphs [start, end) (indices in PageText.glyphs) with `text`. */
-export interface GlyphEdit {
-  readonly start: number;
-  readonly end: number;
+export type ScriptChoice = 'auto' | Script;
+
+/** Replace units [from, to) of a line (indices into TextLine.units) with `text`. */
+export interface LineEdit {
+  readonly line: number;
+  readonly from: number;
+  readonly to: number;
   readonly text: string;
+  /** Style of the inserted text: like the neighbouring glyph ("auto") or a forced script. */
+  readonly script?: ScriptChoice;
+}
+
+/** A bundled font used for characters the original font does not have. */
+export interface FallbackFont {
+  /** Name in the page's /Resources /Font (new, never one that exists). */
+  readonly resource: string;
+  /** Bundled font file, e.g. "latin-modern:italic". */
+  readonly key: string;
+  readonly data: PdfFontData;
+  /** Glyph code (Identity-H: glyph ID) of a character, or null when even this font lacks it. */
+  encode(char: string): number | null;
+}
+
+export interface FallbackProvider {
+  /** A fallback font that has `char`, matching the style of `original` (null: none has it). */
+  fontFor(original: PdfFontData, char: string): FallbackFont | null;
+  /** Looks up fallback fonts already chosen, by resource name. */
+  byResource(name: string): FallbackFont | null;
+}
+
+export interface PageState {
+  readonly content: ParsedContent;
+  readonly text: PageText;
+  readonly layout: TextLayout;
 }
 
 export type EditResult =
   | {
       readonly ok: true;
+      /** The new content stream (equal to the input when nothing changes). */
       readonly bytes: Uint8Array;
       readonly patches: readonly Patch[];
-      /** Width change of the edited fragment along the line (user space units). */
+      /** Width change along the line (user space). */
       readonly widthChange: number;
-      readonly shiftedGlyphs: number;
-      readonly adjustedRules: number;
+      /** Characters written with a fallback font, and the fonts used. */
+      readonly fallbackText: string;
+      readonly fallbacks: readonly string[];
     }
   | {
       readonly ok: false;
-      readonly reason: 'missing-glyphs' | 'unsupported' | 'not-converged';
-      /** Characters the original font cannot show (they need the substitute font). */
-      readonly missing: string;
-      readonly detail?: string;
+      readonly reason: 'unsupported' | 'not-converged' | 'no-font';
+      readonly detail: string;
     };
 
 const THOUSAND = 1000;
-/** Positions closer than this (points) count as equal. */
 const EPSILON = 0.005;
-/** A gap wider than this many ems ends the segment that moves with the edit. */
 const SEGMENT_GAP_EM = 1;
-/** Band around the edited baseline (ems below and above) where glyphs belong to the same line. */
-const BAND_BELOW_EM = 0.6;
-const BAND_ABOVE_EM = 1.3;
-/** A rule is a root bar or fraction bar of a glyph when it is at most this far (ems) from it. */
-const RULE_DISTANCE_EM = 0.7;
+const RULE_NEAR_EM = 1.2;
+const RULE_LEVEL_TOLERANCE_EM = 0.05;
+const RADICAL_GAP_EM = 0.3;
 const PARALLEL = 0.999;
-const MAX_FIX_ITERATIONS = 64;
-
-interface Vector {
-  readonly x: number;
-  readonly y: number;
-}
+const MAX_FIX_ITERATIONS = 96;
+/** Width of a typed space in fonts without a space glyph (TeX fonts): 1/3 em, as TeX uses. */
+const SPACE_EM = 0.333;
+/** Script positions and sizes (TeX: sup1 ≈ 0.41 em, sub1 ≈ 0.15 em, script size ≈ 0.7). */
+const SUPERSCRIPT_RISE_EM = 0.42;
+const SUBSCRIPT_DROP_EM = 0.15;
+const SCRIPT_SCALE = 0.7;
+const RADICAL = '√';
 
 const dot = (a: Vector, b: Vector): number => a.x * b.x + a.y * b.y;
 const sub = (a: Point, b: Point): Vector => ({ x: a.x - b.x, y: a.y - b.y });
-const add = (a: Point, b: Vector): Point => ({ x: a.x + b.x, y: a.y + b.y });
-const scaleVector = (a: Vector, k: number): Vector => ({ x: a.x * k, y: a.y * k });
 const length = (a: Vector): number => Math.hypot(a.x, a.y);
 
-/** Linear part of a matrix applied to a vector, and its inverse. */
 function linear(m: Matrix, v: Vector): Vector {
   const [a, b, c, d] = m;
   return { x: a * v.x + c * v.y, y: b * v.x + d * v.y };
@@ -68,35 +102,30 @@ function inverseLinear(m: Matrix, v: Vector): Vector {
   return { x: (d * v.x - c * v.y) / det, y: (-b * v.x + a * v.y) / det };
 }
 
-/** Unit vector along the line of a glyph and the perpendicular pointing "up" from its baseline. */
-function axes(glyph: PageGlyph): { along: Vector; up: Vector; em: number } {
-  const base = glyph.vertical ? { x: 0, y: -1 } : { x: 1, y: 0 };
-  const along = linear(glyph.matrix, base);
-  const up = linear(glyph.matrix, glyph.vertical ? { x: 1, y: 0 } : { x: 0, y: 1 });
-  const alongLength = length(along) || 1;
-  const upLength = length(up) || 1;
-  return {
-    along: scaleVector(along, 1 / alongLength),
-    up: scaleVector(up, 1 / upLength),
-    em: upLength,
-  };
+/** The current text state of a glyph run (what Tf and Ts set). */
+interface RunState {
+  readonly font: string;
+  readonly size: number;
+  readonly rise: number;
 }
 
-function textStep(font: PdfFontData, code: number, glyph: PageGlyph): number {
-  const fa = font.fontMatrix[0];
-  const spacing = glyph.charSpacing + (code === SPACE_CODE ? glyph.wordSpacing : 0);
-  return (glyphWidth(font, code) * fa * glyph.fontSize + spacing) * glyph.horizontalScale;
+type Atom =
+  | { readonly kind: 'bytes'; readonly bytes: Uint8Array; readonly state: RunState }
+  | { readonly kind: 'kern'; readonly value: number; readonly state?: RunState };
+
+interface InsertPiece {
+  readonly atom: Atom;
+  /** Advance in text space units of the anchor's text matrix. */
+  readonly width: number;
+  readonly glyph: boolean;
+  readonly fallback: string | null;
 }
 
 interface Modifications {
-  /** New bytes of string elements, by "operation:element". */
-  readonly strings: Map<string, Uint8Array>;
-  /** TJ units added right before a glyph (original glyph index). */
   readonly kerns: Map<number, number>;
-  /** Additions to the operands of Td / TD / Tm (by operation index). */
   readonly moves: Map<number, Vector>;
-  /** Additions to numeric operands of path operations (by operation index). */
   readonly pathOperands: Map<number, number[]>;
+  readonly removedRules: Set<number>;
 }
 
 function stringItems(operation: Operation): readonly Operand[] {
@@ -104,135 +133,174 @@ function stringItems(operation: Operation): readonly Operand[] {
   if (operation.operator === 'TJ') {
     return first?.kind === 'array' ? first.items : [];
   }
-  const index = operation.operator === '"' ? 2 : 0;
-  const operand = operation.operands[index];
+  const operand = operation.operands[operation.operator === '"' ? 2 : 0];
   return operand === undefined ? [] : [operand];
 }
 
-/** Renders the modifications as patches of the original stream. */
+function sameState(a: RunState, b: RunState): boolean {
+  return (
+    a.font === b.font && Math.abs(a.size - b.size) < EPSILON && Math.abs(a.rise - b.rise) < EPSILON
+  );
+}
+
+function latin(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) {
+    text += String.fromCharCode(byte);
+  }
+  return text;
+}
+
+function stateChange(from: RunState, to: RunState): string {
+  const parts: string[] = [];
+  if (from.font !== to.font || Math.abs(from.size - to.size) >= EPSILON) {
+    parts.push(`/${to.font} ${formatNumber(to.size)} Tf`);
+  }
+  if (Math.abs(from.rise - to.rise) >= EPSILON) {
+    parts.push(`${formatNumber(to.rise)} Ts`);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Writes atoms as items of a TJ array. A change of font, size or rise closes the array, switches
+ * the state and opens a new one; the original state is restored at the end.
+ */
+function emitAtoms(
+  atoms: readonly Atom[],
+  anchor: RunState,
+  hex: boolean,
+): { text: string; breaks: boolean } {
+  const out: string[] = [];
+  let state = anchor;
+  let pending: number[] = [];
+  let breaks = false;
+  const flush = (): void => {
+    if (pending.length > 0) {
+      const bytes = Uint8Array.from(pending);
+      out.push(
+        latin(state.font === anchor.font ? encodeString(bytes, hex) : encodeHexString(bytes)),
+      );
+      pending = [];
+    }
+  };
+  const switchTo = (next: RunState): void => {
+    flush();
+    out.push(`] TJ ${stateChange(state, next)} [`);
+    state = next;
+    breaks = true;
+  };
+  for (const atom of atoms) {
+    if (atom.kind === 'kern') {
+      // TJ numbers are thousandths of the current font size.
+      if (atom.state !== undefined && !sameState(atom.state, state)) {
+        switchTo(atom.state);
+      }
+      flush();
+      out.push(formatNumber(atom.value));
+      continue;
+    }
+    if (!sameState(atom.state, state)) {
+      switchTo(atom.state);
+    }
+    pending.push(...atom.bytes);
+  }
+  if (!sameState(state, anchor)) {
+    switchTo(anchor);
+  }
+  flush();
+  if (out.length === 0) {
+    out.push(hex ? '<>' : '()');
+  }
+  return { text: out.join(''), breaks };
+}
+
+interface ElementPlan {
+  readonly operation: number;
+  readonly element: number;
+  readonly atoms: Atom[];
+  readonly anchor: RunState;
+  readonly hex: boolean;
+}
+
+/** Patches for rewritten string elements, adjusted spacing, moved text and changed rules. */
 function buildPatches(
   content: ParsedContent,
-  text: PageText,
+  elements: readonly ElementPlan[],
   modifications: Modifications,
+  foldedKerns: Map<string, number>,
 ): Patch[] {
   const patches: Patch[] = [];
   const { operations } = content;
-  const glyphsByElement = new Map<string, PageGlyph[]>();
-  for (const glyph of text.glyphs) {
-    const key = `${glyph.source.operation}:${glyph.source.element}`;
-    glyphsByElement.set(key, [...(glyphsByElement.get(key) ?? []), glyph]);
+  const byOperation = new Map<number, ElementPlan[]>();
+  for (const plan of elements) {
+    byOperation.set(plan.operation, [...(byOperation.get(plan.operation) ?? []), plan]);
   }
-  // Operations whose strings or kerns change.
-  const touched = new Set<number>();
-  for (const key of modifications.strings.keys()) {
-    touched.add(Number(key.split(':')[0]));
-  }
-  for (const index of modifications.kerns.keys()) {
-    const glyph = text.glyphs[index];
-    if (glyph !== undefined) {
-      touched.add(glyph.source.operation);
-    }
-  }
-  for (const operationIndex of touched) {
+  for (const [operationIndex, plans] of byOperation) {
     const operation = operations[operationIndex];
     if (operation === undefined) {
       continue;
     }
-    if (operation.operator === "'" || operation.operator === '"') {
-      const kernsHere = [...modifications.kerns.keys()].some(
-        (i) => text.glyphs[i]?.source.operation === operationIndex,
-      );
-      if (kernsHere) {
-        throw new Error(`Cannot adjust spacing inside ${operation.operator}`);
-      }
-    }
     const items = stringItems(operation);
-    const isTj = operation.operator === 'Tj';
-    let needsArray = false;
-    const itemPatches: Patch[] = [];
-    for (const [element, item] of items.entries()) {
-      if (item.kind === 'number') {
-        // A kern before the first glyph of the next string is folded into this number.
-        const next = glyphsByElement.get(`${operationIndex}:${element + 1}`)?.[0];
-        const extra = next === undefined ? 0 : (modifications.kerns.get(next.index) ?? 0);
-        if (extra !== 0) {
-          itemPatches.push({
-            start: item.start,
-            end: item.end,
-            bytes: asciiBytes(formatNumber(item.value + extra)),
-          });
+    const rendered = plans.map((plan) => ({
+      plan,
+      ...emitAtoms(plan.atoms, plan.anchor, plan.hex),
+    }));
+    const plain = rendered.every((r) => !r.breaks && r.plan.atoms.every((a) => a.kind === 'bytes'));
+    if (operation.operator === 'TJ') {
+      for (const { plan, text } of rendered) {
+        const item = items[plan.element];
+        if (item !== undefined) {
+          patches.push({ start: item.start, end: item.end, bytes: asciiBytes(text) });
         }
+      }
+    } else {
+      const [only] = rendered;
+      const item = items[0];
+      if (only === undefined || item === undefined) {
         continue;
       }
-      if (item.kind !== 'string') {
+      if (plain) {
+        patches.push({ start: item.start, end: item.end, bytes: asciiBytes(only.text) });
         continue;
       }
-      const key = `${operationIndex}:${element}`;
-      const glyphs = glyphsByElement.get(key) ?? [];
-      const replaced = modifications.strings.get(key);
-      const previous = element > 0 ? items[element - 1] : undefined;
-      // Kerns that must be written inside this string (or before it when no number precedes).
-      const splits = glyphs.filter(
-        (g) =>
-          (modifications.kerns.get(g.index) ?? 0) !== 0 &&
-          !(g.source.byteOffset === 0 && previous?.kind === 'number'),
-      );
-      if (replaced === undefined && splits.length === 0) {
-        continue;
-      }
-      const source = replaced ?? item.bytes;
-      if (splits.length === 0) {
-        itemPatches.push({
-          start: item.start,
-          end: item.end,
-          bytes: encodeString(source, item.hex),
-        });
-        continue;
-      }
-      if (replaced !== undefined) {
-        throw new Error('A kern inside an edited string is not supported');
-      }
-      needsArray = needsArray || isTj;
-      const pieces: string[] = [];
-      let from = 0;
-      for (const glyph of splits) {
-        const at = glyph.source.byteOffset;
-        if (at > from) {
-          pieces.push(latin(encodeString(source.subarray(from, at), item.hex)));
-        }
-        pieces.push(formatNumber(modifications.kerns.get(glyph.index) ?? 0));
-        from = at;
-      }
-      pieces.push(latin(encodeString(source.subarray(from), item.hex)));
-      itemPatches.push({ start: item.start, end: item.end, bytes: asciiBytes(pieces.join('')) });
+      // Tj, ' and " become TJ (with the line move and spacing of ' and " written out).
+      const prefix =
+        operation.operator === "'"
+          ? 'T* '
+          : operation.operator === '"'
+            ? (() => {
+                const [aw, ac] = operation.operands;
+                return `${aw?.kind === 'number' ? formatNumber(aw.value) : '0'} Tw ${ac?.kind === 'number' ? formatNumber(ac.value) : '0'} Tc T* `;
+              })()
+            : '';
+      patches.push({
+        start: operation.start,
+        end: operation.end,
+        bytes: asciiBytes(`${prefix}[${only.text}] TJ`),
+      });
     }
-    if (needsArray && isTj) {
-      // "(…) Tj" becomes "[(…)-120(…)] TJ".
-      const [string] = operation.operands;
-      const patch = itemPatches.find((p) => p.start === string?.start);
-      if (patch !== undefined && string !== undefined) {
-        itemPatches.splice(itemPatches.indexOf(patch), 1, {
-          start: patch.start,
-          end: patch.end,
-          bytes: asciiBytes(`[${latin(patch.bytes)}]`),
-        });
-      }
-      const operatorStart = operation.end - operation.operator.length;
-      itemPatches.push({ start: operatorStart, end: operation.end, bytes: asciiBytes('TJ') });
+  }
+  for (const [key, extra] of foldedKerns) {
+    const [operationIndex, element] = key.split(':').map(Number);
+    const operation = operations[operationIndex ?? -1];
+    const item = operation === undefined ? undefined : stringItems(operation)[element ?? -1];
+    if (item?.kind === 'number' && Math.abs(extra) > EPSILON) {
+      patches.push({
+        start: item.start,
+        end: item.end,
+        bytes: asciiBytes(formatNumber(item.value + extra)),
+      });
     }
-    patches.push(...itemPatches);
   }
   for (const [operationIndex, delta] of modifications.moves) {
     const operation = operations[operationIndex];
-    if (operation === undefined) {
-      continue;
-    }
-    const numbers = operation.operands.filter((o) => o.kind === 'number');
+    const numbers = operation?.operands.filter((o) => o.kind === 'number') ?? [];
     const targets =
-      operation.operator === 'Tm' ? [numbers[4], numbers[5]] : [numbers[0], numbers[1]];
+      operation?.operator === 'Tm' ? [numbers[4], numbers[5]] : [numbers[0], numbers[1]];
     [delta.x, delta.y].forEach((change, i) => {
       const operand = targets[i];
-      if (operand !== undefined && Math.abs(change) > 0) {
+      if (operand?.kind === 'number' && Math.abs(change) > EPSILON / THOUSAND) {
         patches.push({
           start: operand.start,
           end: operand.end,
@@ -242,11 +310,10 @@ function buildPatches(
     });
   }
   for (const [operationIndex, changes] of modifications.pathOperands) {
-    const operation = operations[operationIndex];
-    const numbers = operation?.operands.filter((o) => o.kind === 'number') ?? [];
+    const numbers = operations[operationIndex]?.operands.filter((o) => o.kind === 'number') ?? [];
     changes.forEach((change, i) => {
       const operand = numbers[i];
-      if (operand !== undefined && Math.abs(change) > 0) {
+      if (operand?.kind === 'number' && Math.abs(change) > EPSILON / THOUSAND) {
         patches.push({
           start: operand.start,
           end: operand.end,
@@ -255,160 +322,558 @@ function buildPatches(
       }
     });
   }
+  for (const operationIndex of modifications.removedRules) {
+    const operation = operations[operationIndex];
+    if (operation !== undefined) {
+      const start = operation.end - operation.operator.length;
+      patches.push({ start, end: operation.end, bytes: asciiBytes('n') });
+    }
+  }
   return patches;
 }
 
-function latin(bytes: Uint8Array): string {
-  return String.fromCharCode(...bytes);
-}
-
-/** Along/up extent of a glyph or rule relative to an origin. */
-function extent(points: readonly Point[], origin: Point, along: Vector, up: Vector) {
-  const a = points.map((p) => dot(sub(p, origin), along));
-  const u = points.map((p) => dot(sub(p, origin), up));
+/** Position of a glyph or rule in line coordinates. */
+function lineBox(points: readonly Point[], line: TextLine) {
+  const a = points.map((p) => dot(sub(p, line.origin), line.along));
+  const u = points.map((p) => dot(sub(p, line.origin), line.up));
   return { a0: Math.min(...a), a1: Math.max(...a), u0: Math.min(...u), u1: Math.max(...u) };
 }
 
-/**
- * Plans the smallest change of the content stream that replaces the glyphs [start, end) with new
- * text in the same font: only the edited string is rewritten; glyphs after it move by the width
- * difference until the next large gap (spacing numbers or Td operands are adjusted for that);
- * fraction and root bars over the edited glyphs follow the width change.
- */
-export function planGlyphEdit(
-  content: ParsedContent,
-  text: PageText,
-  fonts: FontLookup,
-  edit: GlyphEdit,
-): EditResult {
-  const first = text.glyphs[edit.start];
-  const last = text.glyphs[edit.end - 1];
-  if (first === undefined || last === undefined || edit.end <= edit.start) {
-    return { ok: false, reason: 'unsupported', missing: '', detail: 'empty range' };
-  }
-  const edited = text.glyphs.slice(edit.start, edit.end);
-  const sameElement = edited.every(
-    (g) =>
-      g.source.operation === first.source.operation && g.source.element === first.source.element,
-  );
-  if (!sameElement) {
-    return { ok: false, reason: 'unsupported', missing: '', detail: 'range spans strings' };
-  }
-  const font = fonts(first.font);
-  const operation = content.operations[first.source.operation];
-  const item = operation === undefined ? undefined : stringItems(operation)[first.source.element];
-  if (font === null || item?.kind !== 'string') {
-    return { ok: false, reason: 'unsupported', missing: '', detail: 'no font or string' };
-  }
+interface Structure {
+  readonly kind: 'fraction' | 'root';
+  readonly rule: PageRule;
+  readonly ruleIndex: number;
+  readonly start: number;
+  readonly end: number;
+  /** Glyphs above and below the bar (fraction: numerator, denominator; root: -, radicand). */
+  readonly above: readonly number[];
+  readonly below: readonly number[];
+}
 
-  const used = new Set(text.glyphs.filter((g) => g.font === first.font).map((g) => g.code));
-  const codes = Array.from(edit.text, (char) => codeFor(font, char, used));
-  const missing = Array.from(edit.text)
-    .filter((_, i) => codes[i] === null)
-    .join('');
-  if (missing !== '') {
-    return { ok: false, reason: 'missing-glyphs', missing };
-  }
-  const newCodes = codes.filter((c): c is number => c !== null);
-  const startByte = first.source.byteOffset;
-  const endByte = last.source.byteOffset + last.source.byteLength;
-  const inserted = newCodes.map((code) => codeBytes(font, code));
-  const replacement = new Uint8Array(
-    startByte + inserted.reduce((n, b) => n + b.length, 0) + item.bytes.length - endByte,
-  );
-  replacement.set(item.bytes.subarray(0, startByte), 0);
-  let at = startByte;
-  for (const bytes of inserted) {
-    replacement.set(bytes, at);
-    at += bytes.length;
-  }
-  replacement.set(item.bytes.subarray(endByte), at);
-
-  // Width change along the line, in text space and in user space.
-  const oldWidth = edited.reduce((sum, g) => sum + textStep(font, g.code, g), 0);
-  const newWidth = newCodes.reduce((sum, code) => sum + textStep(font, code, first), 0);
-  const deltaText = newWidth - oldWidth;
-  const lineMatrix = multiply(first.textMatrix, first.ctm);
-  const shift = linear(
-    lineMatrix,
-    first.vertical ? { x: 0, y: deltaText } : { x: deltaText, y: 0 },
-  );
-  const { along, up, em } = axes(first);
-  const widthChange = dot(shift, along);
-
-  // The segment that moves: glyphs after the edit on the same line, up to a large gap.
-  const origin = first.origin;
-  const editedBox = extent(
-    edited.flatMap((g) => [...g.quad]),
-    origin,
-    along,
-    up,
-  );
-  const lineGlyphs = text.glyphs
-    .filter((g) => g.index >= edit.end || g.index < edit.start)
-    .map((g) => ({ glyph: g, box: extent([...g.quad, g.origin], origin, along, up) }))
-    .filter(
-      ({ glyph, box }) =>
-        Math.abs(dot(axes(glyph).along, along)) > PARALLEL &&
-        box.u1 > -BAND_BELOW_EM * em &&
-        box.u0 < BAND_ABOVE_EM * em &&
-        box.a0 >= editedBox.a1 - EPSILON,
-    )
-    .sort((a, b) => a.box.a0 - b.box.a0);
-  const moving = new Set<number>();
-  let segmentEnd = editedBox.a1;
-  for (const { glyph, box } of lineGlyphs) {
-    if (box.a0 - segmentEnd > SEGMENT_GAP_EM * em || glyph.unicode === '\t') {
-      break;
+function structureAt(state: PageState, line: TextLine, anchor: PageGlyph): Structure | null {
+  const anchorBox = lineBox(anchor.quad, line);
+  const center = (anchorBox.a0 + anchorBox.a1) / 2;
+  const em = line.em;
+  let best: Structure | null = null;
+  state.text.rules.forEach((rule, ruleIndex) => {
+    const direction = sub(rule.to, rule.from);
+    if (
+      length(direction) === 0 ||
+      Math.abs(dot(direction, line.along)) / length(direction) < PARALLEL
+    ) {
+      return;
     }
-    moving.add(glyph.index);
-    segmentEnd = Math.max(segmentEnd, box.a1);
+    const box = lineBox([rule.from, rule.to], line);
+    const level = (box.u0 + box.u1) / 2;
+    if (center < box.a0 - EPSILON || center > box.a1 + EPSILON) {
+      return;
+    }
+    if (anchorBox.u0 - level > RULE_NEAR_EM * em || level - anchorBox.u1 > RULE_NEAR_EM * em) {
+      return;
+    }
+    const above: number[] = [];
+    const below: number[] = [];
+    let radical = false;
+    for (const unit of line.units) {
+      if (unit.glyph === null) {
+        continue;
+      }
+      const glyph = state.text.glyphs[unit.glyph];
+      if (glyph === undefined) {
+        continue;
+      }
+      const g = lineBox(glyph.quad, line);
+      const middle = (g.a0 + g.a1) / 2;
+      if (glyph.unicode === RADICAL && Math.abs(g.a1 - box.a0) < RADICAL_GAP_EM * em) {
+        radical = true;
+      }
+      if (middle < box.a0 || middle > box.a1) {
+        continue;
+      }
+      if (g.u0 >= level - RULE_LEVEL_TOLERANCE_EM * em) {
+        above.push(glyph.index);
+      } else if (g.u1 <= level + RULE_LEVEL_TOLERANCE_EM * em) {
+        below.push(glyph.index);
+      }
+    }
+    const kind = radical ? 'root' : above.length > 0 && below.length > 0 ? 'fraction' : null;
+    const contains = above.includes(anchor.index) || below.includes(anchor.index);
+    if (kind !== null && contains && (best === null || box.a1 - box.a0 < best.end - best.start)) {
+      best = { kind, rule, ruleIndex, start: box.a0, end: box.a1, above, below };
+    }
+  });
+  return best;
+}
+
+function groupWidth(state: PageState, line: TextLine, glyphs: readonly number[]): number {
+  const boxes = glyphs
+    .map((i) => state.text.glyphs[i])
+    .filter((g): g is PageGlyph => g !== undefined)
+    .map((g) => lineBox(g.quad, line));
+  return boxes.length === 0
+    ? 0
+    : Math.max(...boxes.map((b) => b.a1)) - Math.min(...boxes.map((b) => b.a0));
+}
+
+/** Changes the path operands of a rule: move its start and/or end along the line by `amount`. */
+function moveRule(
+  rule: PageRule,
+  line: TextLine,
+  startAmount: number,
+  endAmount: number,
+  modifications: Modifications,
+): void {
+  const toIsEnd = dot(sub(rule.to, rule.from), line.along) > 0;
+  const vector = (amount: number): Vector =>
+    inverseLinear(rule.ctm, { x: line.along.x * amount, y: line.along.y * amount });
+  if (rule.kind === 'stroke') {
+    const [move, draw] = rule.operations;
+    const startOp = toIsEnd ? move : draw;
+    const endOp = toIsEnd ? draw : move;
+    for (const [op, amount] of [
+      [startOp, startAmount],
+      [endOp, endAmount],
+    ] as const) {
+      if (op !== undefined && Math.abs(amount) > 0) {
+        const v = vector(amount);
+        const previous = modifications.pathOperands.get(op) ?? [0, 0];
+        modifications.pathOperands.set(op, [(previous[0] ?? 0) + v.x, (previous[1] ?? 0) + v.y]);
+      }
+    }
+    return;
+  }
+  const [re] = rule.operations;
+  if (re === undefined) {
+    return;
+  }
+  const s = vector(startAmount);
+  const grow = vector(endAmount - startAmount);
+  const previous = modifications.pathOperands.get(re) ?? [0, 0, 0, 0];
+  modifications.pathOperands.set(re, [
+    (previous[0] ?? 0) + s.x,
+    (previous[1] ?? 0) + s.y,
+    (previous[2] ?? 0) + grow.x,
+    (previous[3] ?? 0) + grow.y,
+  ]);
+}
+
+function textStep(font: PdfFontData, code: number, glyph: PageGlyph, size: number): number {
+  const spacing =
+    glyph.charSpacing +
+    (code === SPACE_CODE && font.codespace.every((r) => r.length === 1) ? glyph.wordSpacing : 0);
+  return (glyphWidth(font, code) * font.fontMatrix[0] * size + spacing) * glyph.horizontalScale;
+}
+
+/**
+ * Plans the smallest change of the content stream for one edit of a line: removed glyphs are
+ * deleted from their strings, new characters are written with the font of the neighbouring glyph
+ * (or a fallback font, only for characters that font lacks), the rest of the segment moves by the
+ * width difference, fraction and root bars follow, and nothing else changes.
+ */
+export function planLineEdit(
+  state: PageState,
+  fonts: FontLookup,
+  fallback: FallbackProvider,
+  edit: LineEdit,
+): EditResult {
+  const line = state.layout.lines[edit.line];
+  if (line === undefined || edit.from < 0 || edit.to > line.units.length || edit.from > edit.to) {
+    return { ok: false, reason: 'unsupported', detail: 'bad range' };
+  }
+  const units = line.units;
+  const removedUnits = units.slice(edit.from, edit.to);
+  const script = edit.script ?? 'auto';
+  if (
+    removedUnits.map((u) => u.text).join('') === edit.text &&
+    (script === 'auto' || removedUnits.every((u) => u.script === script))
+  ) {
+    return {
+      ok: true,
+      bytes: state.content.bytes,
+      patches: [],
+      widthChange: 0,
+      fallbackText: '',
+      fallbacks: [],
+    };
+  }
+  const glyphs = state.text.glyphs;
+  const removed = new Set(removedUnits.flatMap((u) => (u.glyph === null ? [] : [u.glyph])));
+
+  // Anchor: the glyph whose run the new text continues.
+  const glyphUnit = (unit: LineUnit | undefined): PageGlyph | undefined =>
+    unit?.glyph === null || unit === undefined ? undefined : glyphs[unit.glyph];
+  const firstRemoved = removedUnits.map(glyphUnit).find((g) => g !== undefined);
+  let anchor: PageGlyph | undefined;
+  let before: boolean;
+  if (firstRemoved !== undefined) {
+    anchor = firstRemoved;
+    before = true;
+  } else if (glyphUnit(units[edit.from - 1]) !== undefined) {
+    anchor = glyphUnit(units[edit.from - 1]);
+    before = false;
+  } else if (glyphUnit(units[edit.to]) !== undefined) {
+    anchor = glyphUnit(units[edit.to]);
+    before = true;
+  } else {
+    anchor = [...units.slice(0, edit.from)]
+      .reverse()
+      .map(glyphUnit)
+      .find((g) => g !== undefined);
+    before = false;
+  }
+  if (anchor === undefined) {
+    return { ok: false, reason: 'unsupported', detail: 'no glyph to attach to' };
+  }
+  // Style donor: the glyph before the caret (spaces skipped), else the one after it. The new
+  // text is written where the anchor is, in the donor's font, size and baseline.
+  const donor =
+    firstRemoved ??
+    [...units.slice(0, edit.from)]
+      .reverse()
+      .map(glyphUnit)
+      .find((g) => g !== undefined) ??
+    anchor;
+  const anchorFont = fonts(donor.font);
+  if (anchorFont === null) {
+    return { ok: false, reason: 'no-font', detail: donor.font };
+  }
+  const anchorUnit = units.find((u) => u.glyph === anchor.index);
+  const donorUnit = units.find((u) => u.glyph === donor.index);
+  const textMatrix = multiply(anchor.textMatrix, anchor.ctm);
+  const upScale = length(linear(textMatrix, { x: 0, y: 1 })) || 1;
+  const alongScale =
+    length(linear(textMatrix, anchor.vertical ? { x: 0, y: 1 } : { x: 1, y: 0 })) || 1;
+  const offsetOf = (glyph: PageGlyph): number => dot(sub(glyph.origin, line.origin), line.up);
+
+  // Style of the inserted text.
+  const anchorScript = donorUnit?.script ?? anchorUnit?.script ?? 'baseline';
+  let insertState: RunState = {
+    font: donor.font,
+    size: donor.fontSize,
+    rise: anchor.rise + (offsetOf(donor) - offsetOf(anchor)) / upScale,
+  };
+  if (script !== 'auto' && script !== anchorScript) {
+    const mainSize = Math.max(
+      ...units.flatMap((u) => (u.glyph === null ? [] : [glyphs[u.glyph]?.fontSize ?? 0])),
+    );
+    const sample = units
+      .map(glyphUnit)
+      .find((g, i) => g !== undefined && units[i]?.script === script);
+    const size = script === 'baseline' ? mainSize : (sample?.fontSize ?? mainSize * SCRIPT_SCALE);
+    const target =
+      script === 'superscript'
+        ? SUPERSCRIPT_RISE_EM * line.em
+        : script === 'subscript'
+          ? -SUBSCRIPT_DROP_EM * line.em
+          : 0;
+    insertState = {
+      font: donor.font,
+      size,
+      rise: anchor.rise + (target - offsetOf(anchor)) / upScale,
+    };
   }
 
-  // Rules: bars over/under the edited glyphs stretch; bars later in the segment move.
+  // Codes for the new text.
+  const pieces: InsertPiece[] = [];
+  let fallbackText = '';
+  const fallbacks = new Set<string>();
+  // Other fonts of the line that may write a character the anchor's font lacks: the font of
+  // existing scripts, then fonts of the same style; digits and operators next to TeX math
+  // italic use the upright math font (as TeX does).
+  const lineFonts = [
+    ...new Set(units.flatMap((u) => (u.glyph === null ? [] : [glyphs[u.glyph]?.font ?? '']))),
+  ];
+  const wantedScript = script === 'auto' ? anchorScript : script;
+  const scriptFont = units
+    .map(glyphUnit)
+    .find((g, i) => g !== undefined && units[i]?.script === wantedScript)?.font;
+  const anchorFamily = texFamily(anchorFont.baseFont);
+  const candidates = (char: string): string[] => {
+    const names = [donor.font];
+    if (scriptFont !== undefined) {
+      names.push(scriptFont);
+    }
+    for (const name of lineFonts) {
+      const data = fonts(name);
+      if (
+        data !== null &&
+        data.bold === anchorFont.bold &&
+        data.italic === anchorFont.italic &&
+        data.serif === anchorFont.serif
+      ) {
+        names.push(name);
+      }
+    }
+    if (anchorFamily === 'cmmi' && !/\p{L}/u.test(char)) {
+      names.push(...lineFonts.filter((name) => texFamily(fonts(name)?.baseFont ?? '') === 'cmr'));
+    }
+    return [...new Set(names)];
+  };
+  for (const char of Array.from(edit.text)) {
+    let written = false;
+    for (const name of candidates(char)) {
+      const data = fonts(name);
+      const codes = new Set(glyphs.filter((g) => g.font === name).map((g) => g.code));
+      const code = data === null ? null : codeFor(data, char, codes);
+      if (data !== null && code !== null) {
+        pieces.push({
+          atom: {
+            kind: 'bytes',
+            bytes: codeBytes(data, code),
+            state: { ...insertState, font: name },
+          },
+          width: textStep(data, code, anchor, insertState.size),
+          glyph: true,
+          fallback: null,
+        });
+        written = true;
+        break;
+      }
+    }
+    if (written) {
+      continue;
+    }
+    if (char === ' ' || char === '\t') {
+      const units = -SPACE_EM * THOUSAND;
+      pieces.push({
+        atom: { kind: 'kern', value: units, state: insertState },
+        width: SPACE_EM * insertState.size * anchor.horizontalScale,
+        glyph: false,
+        fallback: null,
+      });
+      continue;
+    }
+    const substitute = fallback.fontFor(anchorFont, char);
+    const fallbackCode = substitute?.encode(char) ?? null;
+    if (substitute === null || fallbackCode === null) {
+      return { ok: false, reason: 'no-font', detail: char };
+    }
+    fallbackText += char;
+    fallbacks.add(substitute.resource);
+    const state: RunState = {
+      font: substitute.resource,
+      size: insertState.size,
+      rise: insertState.rise,
+    };
+    pieces.push({
+      atom: { kind: 'bytes', bytes: codeBytes(substitute.data, fallbackCode), state },
+      width: textStep(substitute.data, fallbackCode, anchor, insertState.size),
+      glyph: true,
+      fallback: substitute.resource,
+    });
+  }
+  const lookup: FontLookup = (name) => fonts(name) ?? fallback.byResource(name)?.data ?? null;
+
+  // Width change along the line (user space).
+  const insertedWidth = pieces.reduce((sum, p) => sum + p.width, 0) * alongScale;
+  const editStart = units[edit.from]?.start ?? units[edit.from - 1]?.end ?? 0;
+  const nextUnit = units[edit.to];
+  const lastRemoved = units[edit.to - 1];
+  const removedSpan =
+    edit.to > edit.from && lastRemoved !== undefined ? lastRemoved.end - editStart : 0;
+  const delta = insertedWidth - removedSpan;
+
+  // Desired shifts along the line.
+  const shifts = new Map<number, number>();
   const modifications: Modifications = {
-    strings: new Map([[`${first.source.operation}:${first.source.element}`, replacement]]),
     kerns: new Map(),
     moves: new Map(),
     pathOperands: new Map(),
+    removedRules: new Set(),
   };
-  let adjustedRules = 0;
-  if (Math.abs(widthChange) > EPSILON) {
-    for (const rule of text.rules) {
-      adjustedRules += adjustRule(
-        rule,
-        editedBox,
-        segmentEnd,
-        origin,
-        along,
-        up,
-        em,
-        shift,
-        modifications,
-      )
-        ? 1
-        : 0;
+  let tailShift = delta;
+  let tailFrom = editStart;
+  const structure = structureAt(state, line, anchor);
+  if (structure !== null && Math.abs(delta) > EPSILON) {
+    const editedGroup = structure.above.includes(anchor.index) ? structure.above : structure.below;
+    const otherGroup = editedGroup === structure.above ? structure.below : structure.above;
+    if (structure.kind === 'fraction') {
+      const length0 = structure.end - structure.start;
+      const width = groupWidth(state, line, editedGroup);
+      const other = groupWidth(state, line, otherGroup);
+      const padding = length0 - Math.max(width, other);
+      const length1 = Math.max(width + delta, other) + padding;
+      const grow = length1 - length0;
+      for (const index of editedGroup) {
+        if (!removed.has(index)) {
+          const unit = units.find((u) => u.glyph === index);
+          const after = (unit?.start ?? 0) >= editStart && !(index === anchor.index && !before);
+          shifts.set(index, after ? (grow + delta) / 2 : (grow - delta) / 2);
+        }
+      }
+      for (const index of otherGroup) {
+        shifts.set(index, grow / 2);
+      }
+      moveRule(structure.rule, line, 0, grow, modifications);
+      tailShift = grow;
+      tailFrom = structure.end;
+    } else {
+      moveRule(structure.rule, line, 0, delta, modifications);
+      tailFrom = editStart;
     }
   }
+  // The segment after the edit moves with it, up to a large gap.
+  let segmentEnd = Math.max(editStart, tailFrom);
+  const startIndex = units.findIndex((u, i) => i >= edit.to && u.start >= tailFrom - EPSILON);
+  if (startIndex >= 0) {
+    segmentEnd = units[startIndex - 1]?.end ?? segmentEnd;
+    for (const unit of units.slice(startIndex)) {
+      if (unit.start - segmentEnd > SEGMENT_GAP_EM * line.em || unit.text === '\t') {
+        break;
+      }
+      if (unit.glyph !== null && !shifts.has(unit.glyph)) {
+        shifts.set(unit.glyph, tailShift);
+      }
+      segmentEnd = Math.max(segmentEnd, unit.end);
+    }
+  }
+  // Rules: removed with the text under/over them, or moved with the segment.
+  state.text.rules.forEach((rule, ruleIndex) => {
+    if (structure?.ruleIndex === ruleIndex) {
+      return;
+    }
+    const direction = sub(rule.to, rule.from);
+    if (
+      length(direction) === 0 ||
+      Math.abs(dot(direction, line.along)) / length(direction) < PARALLEL
+    ) {
+      return;
+    }
+    const box = lineBox([rule.from, rule.to], line);
+    const level = (box.u0 + box.u1) / 2;
+    const inLine = level > -RULE_NEAR_EM * line.em && level < 2 * RULE_NEAR_EM * line.em;
+    if (!inLine) {
+      return;
+    }
+    const removedEnd = nextUnit?.start ?? Infinity;
+    if (
+      removedUnits.length > 0 &&
+      box.a0 >= editStart - EPSILON &&
+      box.a1 <= removedEnd + EPSILON &&
+      removedSpan > 0
+    ) {
+      modifications.removedRules.add(rule.paintOperation);
+    } else if (
+      Math.abs(tailShift) > EPSILON &&
+      box.a0 >= tailFrom - EPSILON &&
+      box.a0 <= segmentEnd + EPSILON
+    ) {
+      moveRule(rule, line, tailShift, tailShift, modifications);
+    }
+  });
 
-  const insertedCount = newCodes.length;
-  const removedCount = edit.end - edit.start;
-  const mapIndex = (original: number): number =>
-    original < edit.start ? original : original + insertedCount - removedCount;
-  const desired = (glyph: PageGlyph): Point =>
-    moving.has(glyph.index) ? add(glyph.origin, shift) : glyph.origin;
+  // String elements to rewrite: the anchor's (with the insertion) and those losing glyphs.
+  const elementKey = (g: PageGlyph): string => `${g.source.operation}:${g.source.element}`;
+  const touched = new Set([
+    elementKey(anchor),
+    ...[...removed]
+      .map((i) => glyphs[i])
+      .filter((g): g is PageGlyph => g !== undefined)
+      .map(elementKey),
+  ]);
+  const glyphsOf = new Map<string, PageGlyph[]>();
+  for (const glyph of glyphs) {
+    const key = elementKey(glyph);
+    glyphsOf.set(key, [...(glyphsOf.get(key) ?? []), glyph]);
+  }
+  const insertedCount = pieces.filter((p) => p.glyph).length;
+  const removedBelow = (index: number): number => [...removed].filter((r) => r < index).length;
+  const mapIndex = (index: number): number =>
+    index -
+    removedBelow(index) +
+    ((before ? index >= anchor.index : index > anchor.index) ? insertedCount : 0);
+  const desired = (glyph: PageGlyph): Point => {
+    const shift = shifts.get(glyph.index) ?? 0;
+    return { x: glyph.origin.x + line.along.x * shift, y: glyph.origin.y + line.along.y * shift };
+  };
 
   for (let iteration = 0; iteration < MAX_FIX_ITERATIONS; iteration++) {
+    const folded = new Map<string, number>();
+    const plans: ElementPlan[] = [];
+    // Kerns of glyphs in elements that are not rewritten: fold into the preceding number or
+    // rewrite the element.
+    const kernElements = new Set<string>();
+    for (const [index, value] of modifications.kerns) {
+      const glyph = glyphs[index];
+      if (glyph === undefined || Math.abs(value) < EPSILON) {
+        continue;
+      }
+      const operation = state.content.operations[glyph.source.operation];
+      const items = operation === undefined ? [] : stringItems(operation);
+      const previous = items[glyph.source.element - 1];
+      const firstKept = (glyphsOf.get(elementKey(glyph)) ?? []).find((g) => !removed.has(g.index));
+      if (
+        operation?.operator === 'TJ' &&
+        previous?.kind === 'number' &&
+        firstKept?.index === glyph.index &&
+        !(
+          elementKey(glyph) === elementKey(anchor) &&
+          before &&
+          anchor.index === glyph.index &&
+          insertedCount > 0
+        )
+      ) {
+        const key = `${glyph.source.operation}:${glyph.source.element - 1}`;
+        folded.set(key, (folded.get(key) ?? 0) + value);
+      } else {
+        kernElements.add(elementKey(glyph));
+      }
+    }
+    for (const key of new Set([...touched, ...kernElements])) {
+      const members = glyphsOf.get(key) ?? [];
+      const sample = members[0] ?? anchor;
+      const operation = state.content.operations[sample.source.operation];
+      const item =
+        operation === undefined ? undefined : stringItems(operation)[sample.source.element];
+      if (operation === undefined || item?.kind !== 'string') {
+        continue;
+      }
+      const atoms: Atom[] = [];
+      const memberState: RunState = { font: sample.font, size: sample.fontSize, rise: sample.rise };
+      const insertHere = key === elementKey(anchor);
+      for (const glyph of members) {
+        if (insertHere && before && glyph.index === anchor.index) {
+          atoms.push(...pieces.map((p) => p.atom));
+        }
+        if (!removed.has(glyph.index)) {
+          const kern = modifications.kerns.get(glyph.index) ?? 0;
+          const foldedHere =
+            folded.has(`${glyph.source.operation}:${glyph.source.element - 1}`) &&
+            members.find((g) => !removed.has(g.index))?.index === glyph.index;
+          if (Math.abs(kern) >= EPSILON && !foldedHere) {
+            atoms.push({ kind: 'kern', value: kern });
+          }
+          atoms.push({
+            kind: 'bytes',
+            bytes: item.bytes.subarray(
+              glyph.source.byteOffset,
+              glyph.source.byteOffset + glyph.source.byteLength,
+            ),
+            state: memberState,
+          });
+        }
+        if (insertHere && !before && glyph.index === anchor.index) {
+          atoms.push(...pieces.map((p) => p.atom));
+        }
+      }
+      plans.push({
+        operation: sample.source.operation,
+        element: sample.source.element,
+        atoms,
+        anchor: memberState,
+        hex: item.hex,
+      });
+    }
     let patches: Patch[];
     try {
-      patches = buildPatches(content, text, modifications);
+      patches = buildPatches(state.content, plans, modifications, folded);
     } catch (error) {
-      return { ok: false, reason: 'unsupported', missing: '', detail: String(error) };
+      return { ok: false, reason: 'unsupported', detail: String(error) };
     }
-    const bytes = applyPatches(content.bytes, patches);
-    const result = interpretText(parseContent(bytes), fonts);
-    const mismatch = text.glyphs.find((glyph) => {
-      if (glyph.index >= edit.start && glyph.index < edit.end) {
+    const bytes = applyPatches(state.content.bytes, patches);
+    const result = interpretText(parseContent(bytes), lookup);
+    const mismatch = glyphs.find((glyph) => {
+      if (removed.has(glyph.index)) {
         return false;
       }
       const now = result.glyphs[mapIndex(glyph.index)];
@@ -419,22 +884,32 @@ export function planGlyphEdit(
         ok: true,
         bytes,
         patches,
-        widthChange,
-        shiftedGlyphs: moving.size,
-        adjustedRules,
+        widthChange: delta,
+        fallbackText,
+        fallbacks: [...fallbacks],
       };
     }
     const now = result.glyphs[mapIndex(mismatch.index)];
     if (now === undefined) {
-      return { ok: false, reason: 'not-converged', missing: '', detail: 'glyph lost' };
+      return { ok: false, reason: 'not-converged', detail: 'glyph lost' };
     }
     const error = sub(desired(mismatch), now.origin);
     const positioning =
       mismatch.source.positionedBy === null
         ? undefined
-        : content.operations[mismatch.source.positionedBy];
+        : state.content.operations[mismatch.source.positionedBy];
+    const sameOperation = (g: PageGlyph): boolean =>
+      g.source.operation === mismatch.source.operation;
+    const insertedBefore =
+      insertedCount > 0 &&
+      sameOperation(anchor) &&
+      (before ? anchor.index <= mismatch.index : anchor.index < mismatch.index);
+    const firstOfOperation =
+      !insertedBefore &&
+      !glyphs.some((g) => sameOperation(g) && g.index < mismatch.index && !removed.has(g.index));
     if (
       positioning !== undefined &&
+      firstOfOperation &&
       (positioning.operator === 'Td' ||
         positioning.operator === 'TD' ||
         positioning.operator === 'Tm')
@@ -448,88 +923,65 @@ export function planGlyphEdit(
         y: previous.y + change.y,
       });
     } else {
-      // A spacing number before the glyph: positive numbers move left (TJ units: 1/1000 em).
       const inText = inverseLinear(multiply(mismatch.textMatrix, mismatch.ctm), error);
-      const units = mismatch.vertical
+      const value = mismatch.vertical
         ? (-inText.y * THOUSAND) / mismatch.fontSize
         : (-inText.x * THOUSAND) / (mismatch.fontSize * mismatch.horizontalScale);
       modifications.kerns.set(
         mismatch.index,
-        (modifications.kerns.get(mismatch.index) ?? 0) + units,
+        (modifications.kerns.get(mismatch.index) ?? 0) + value,
       );
     }
   }
-  return { ok: false, reason: 'not-converged', missing: '' };
+  return { ok: false, reason: 'not-converged', detail: `${MAX_FIX_ITERATIONS} iterations` };
 }
 
-/** Stretches or moves a bar that belongs to the edited glyphs or to the moving segment. */
-function adjustRule(
-  rule: PageRule,
-  edited: { a0: number; a1: number; u0: number; u1: number },
-  segmentEnd: number,
-  origin: Point,
-  along: Vector,
-  up: Vector,
-  em: number,
-  shift: Vector,
-  modifications: Modifications,
-): boolean {
-  const direction = sub(rule.to, rule.from);
-  if (length(direction) === 0 || Math.abs(dot(direction, along)) / length(direction) < PARALLEL) {
-    return false;
-  }
-  const box = extent([rule.from, rule.to], origin, along, up);
-  const level = (box.u0 + box.u1) / 2;
-  const covers = box.a0 <= edited.a0 + EPSILON && box.a1 >= edited.a1 - EPSILON;
-  const near =
-    (level >= edited.u1 - RULE_DISTANCE_EM * em && level <= edited.u1 + RULE_DISTANCE_EM * em) ||
-    (level <= edited.u0 + RULE_DISTANCE_EM * em && level >= edited.u0 - RULE_DISTANCE_EM * em);
-  const inBand = level > -BAND_BELOW_EM * em && level < (BAND_ABOVE_EM + 1) * em;
-  // Which end of the rule lies further along the line.
-  const toIsEnd = dot(sub(rule.to, rule.from), along) > 0;
-  const pathShift = inverseLinear(rule.ctm, shift);
-  const operands = (vector: Vector, which: 'start' | 'end' | 'both'): void => {
-    if (rule.kind === 'stroke') {
-      const [move, line] = rule.operations;
-      const startOp = toIsEnd ? move : line;
-      const endOp = toIsEnd ? line : move;
-      for (const [op, applies] of [
-        [startOp, which !== 'end'],
-        [endOp, which !== 'start'],
-      ] as const) {
-        if (op !== undefined && applies) {
-          const previous = modifications.pathOperands.get(op) ?? [0, 0];
-          modifications.pathOperands.set(op, [
-            (previous[0] ?? 0) + vector.x,
-            (previous[1] ?? 0) + vector.y,
-          ]);
-        }
+/** Parses and analyses a content stream. */
+export function analysePage(bytes: Uint8Array, fonts: FontLookup): PageState {
+  const content = parseContent(bytes);
+  const text = interpretText(content, fonts);
+  return { content, text, layout: layoutText(text) };
+}
+
+export interface AppliedEdits {
+  readonly bytes: Uint8Array;
+  readonly state: PageState;
+  /** Results of the edits, in order (failed edits change nothing). */
+  readonly results: readonly EditResult[];
+  readonly fallbacks: readonly string[];
+}
+
+/**
+ * Applies edits one after another; each edit refers to the lines of the state left by the
+ * previous one. With no edits the original bytes come back unchanged.
+ */
+export function applyLineEdits(
+  original: Uint8Array,
+  edits: readonly LineEdit[],
+  fonts: FontLookup,
+  fallback: FallbackProvider,
+  start?: {
+    readonly bytes: Uint8Array;
+    readonly state: PageState;
+    readonly done: number;
+    readonly fallbacks: readonly string[];
+  },
+): AppliedEdits {
+  const lookup: FontLookup = (name) => fonts(name) ?? fallback.byResource(name)?.data ?? null;
+  let bytes = start?.bytes ?? original;
+  let state = start?.state ?? analysePage(bytes, lookup);
+  const results: EditResult[] = [];
+  const used = new Set(start?.fallbacks ?? []);
+  for (const edit of edits.slice(start?.done ?? 0)) {
+    const result = planLineEdit(state, lookup, fallback, edit);
+    results.push(result);
+    if (result.ok && result.patches.length > 0) {
+      bytes = result.bytes;
+      state = analysePage(bytes, lookup);
+      for (const name of result.fallbacks) {
+        used.add(name);
       }
-    } else {
-      const [re] = rule.operations;
-      if (re === undefined) {
-        return;
-      }
-      const previous = modifications.pathOperands.get(re) ?? [0, 0, 0, 0];
-      const next = [...previous];
-      if (which === 'end') {
-        // Width (or height) of the rectangle grows along the line.
-        next[2] = (next[2] ?? 0) + vector.x;
-        next[3] = (next[3] ?? 0) + vector.y;
-      } else {
-        next[0] = (next[0] ?? 0) + vector.x;
-        next[1] = (next[1] ?? 0) + vector.y;
-      }
-      modifications.pathOperands.set(re, next);
     }
-  };
-  if (covers && near) {
-    operands(pathShift, 'end');
-    return true;
   }
-  if (inBand && box.a0 >= edited.a1 - EPSILON && box.a0 <= segmentEnd + EPSILON) {
-    operands(pathShift, 'both');
-    return true;
-  }
-  return false;
+  return { bytes, state, results, fallbacks: [...used] };
 }

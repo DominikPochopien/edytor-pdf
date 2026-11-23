@@ -32,18 +32,27 @@ wzory). Commit po każdym działającym kroku.
       generowane z `SPIKE_OUT=/katalog`): 49→50, 5→6 w liczniku, ∛54→∛64, ∛54→∛540 (kreska rośnie,
       reszta linii się przesuwa), B. 3→B. 4. Zmienione piksele tylko w miejscu edycji, qpdf OK.
 
+- [x] Użytkownik powiedział „dalej” (23.11, 22:41) — pełna implementacja.
+- [x] Linie/akapity (`layout.ts`): kierunek, pasmo linii bazowej, indeksy łańcuchowo przy
+      poprzednim glifie, spacje z odstępów ≥ 0,3 em, kolejność czytania, kopiowanie Unicode
+      (b², x₁,₂, ∛, ℝ), tablice TeX (kodowania CM/AMS z TeX Live, nazwy rozmiarowe `…big`, kawałki
+      nawiasów).
+- [x] Silnik edycji (`edit.ts`, `planLineEdit`/`applyLineEdits`): edycja zakresu jednostek linii
+      (wiele stringów/operatorów/fontów), wstawianie, usuwanie z odstępami, spacja w foncie TeX jako
+      odstęp TJ, styl z glifu przed kursorem, wymuszony indeks górny/dolny (Tf + Ts), font z innych
+      przebiegów linii (np. cyfra przy kursywie matematycznej → font prosty), font zastępczy
+      (`infrastructure/mupdf/fallbackFonts.ts`, Latin Modern dla TeX, Noto) tylko dla brakujących
+      znaków, ułamek (wyśrodkowanie licznika/mianownika i długość kreski), pierwiastek, usuwanie
+      kresek z usuniętym tekstem, ' i " zamieniane na TJ, brak zmian = te same bajty.
+      Testy: `tests/integration/glyphEditCases.test.ts`.
+
 ## W trakcie
 
-- [ ] **Czekam na „dalej” od użytkownika** po pokazaniu zrzutów spike'a.
+- [ ] Worker + zapis (task 24), potem UI.
 
 ## Do zrobienia (po „dalej”)
 
-- [ ] Tablice TeX dla glifów bez ToUnicode (np. `summationdisplay`, `integraltext` są teraz
-      tokenami atomowymi), wnioskowanie spacji z odstępów (pdfTeX nie zapisuje spacji jako glifów).
-- [ ] Linie i akapity z przebiegów (kierunek, linia bazowa, indeksy), kopiowanie Unicode.
-- [ ] Edycja przez kilka stringów/operatorów/fontów, wstawianie i usuwanie, font zastępczy tylko dla
-      brakujących znaków (nowy zasób strony, podzbiór), ułamek przy zmianie szerokości (wyśrodkowanie
-      licznika/mianownika i długość kreski), operatory ' i " (konwersja), Form XObjecty.
+- [ ] Form XObjecty (tekst w formularzach na razie nie jest edytowalny).
 - [ ] Zapis: przyrostowy (`saveToBuffer('incremental')`, jak w spike'u) albo pełny — decyzja;
       bez zmian plik oddawany bez zapisu.
 - [ ] Worker: model strony, podgląd fragmentu z kopii strony (debounce), zapis.
@@ -64,6 +73,9 @@ wzory). Commit po każdym działającym kroku.
   Pozycjonowanie w matematyce przez `Td` (względem początku poprzedniej linii tekstu).
 - MuPDF.js: `PDFObject.resolve()` na brakującym wpisie rzuca wyjątek, a na strumieniu gubi strumień —
   strumienie czytać przez `isStream()`/`readStream()` bez `resolve()`.
+- MuPDF `subsetFonts()` nie umie podzbioru CFF Latin Modern („Reserved charstring byte”): font
+  zastępczy LM osadzamy jako goły CFF w całości (~60 KB/styl); Noto (TrueType) jako podzbiór.
+  `subsetFonts()` na całym dokumencie ruszałby istniejące fonty — robić tylko na kopii roboczej.
 - Podzbiory Type 1 z pdfTeX mają tylko użyte glify (np. LMRoman6 w indeksie pierwiastka ma tylko
   „three”), więc wpisanie innej cyfry w indeksie będzie wymagało fontu zastępczego.
 - W kontenerze są `pdflatex` i `qpdf`; listy glifów: `/usr/share/texlive/texmf-dist/fonts/map/glyphlist/`

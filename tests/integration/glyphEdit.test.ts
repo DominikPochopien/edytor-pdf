@@ -2,48 +2,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as mupdf from 'mupdf';
 import { describe, expect, it } from 'vitest';
-import type { ParsedContent } from '../../src/domain/pdf-content';
-import { applyPatches, parseContent } from '../../src/domain/pdf-content';
-import type { FontLookup, PageGlyph, PageText } from '../../src/domain/pdf-text';
-import { interpretText, planGlyphEdit } from '../../src/domain/pdf-text';
-import { fontLookup } from '../../src/infrastructure/mupdf/fontData';
+import type { PageState } from '../../src/domain/pdf-text';
 import { samplePdf } from '../fixtures/pdfFactory';
 import { QPDF_AVAILABLE, qpdfCheck } from './qpdf';
+import { apply, findGlyphs, glyphEdit, openPage } from './textEditing';
 
 /** Set SPIKE_OUT=/some/dir to write before/after renders and crop boxes for the report. */
 const OUT = process.env.SPIKE_OUT;
 const RENDER_SCALE = 4;
-
-interface Page {
-  readonly doc: mupdf.PDFDocument;
-  readonly content: ParsedContent;
-  readonly text: PageText;
-  readonly fonts: FontLookup;
-}
-
-function load(bytes: Uint8Array): Page {
-  const doc = new mupdf.PDFDocument(bytes);
-  const page = doc.findPage(0);
-  const content = parseContent(page.get('Contents').readStream().asUint8Array().slice());
-  const fonts = fontLookup(mupdf, page.getInheritable('Resources'));
-  return { doc, content, text: interpretText(content, fonts), fonts };
-}
-
-/** Indices of the first run of glyphs spelling `sequence` (in stream order) that `accept` takes. */
-function find(
-  text: PageText,
-  sequence: string,
-  accept: (glyphs: PageGlyph[]) => boolean = () => true,
-): number {
-  const chars = Array.from(sequence);
-  for (let i = 0; i + chars.length <= text.glyphs.length; i++) {
-    const glyphs = text.glyphs.slice(i, i + chars.length);
-    if (glyphs.every((g, k) => g.unicode === chars[k]) && accept(glyphs)) {
-      return i;
-    }
-  }
-  throw new Error(`"${sequence}" not found`);
-}
 
 function saveWith(original: Uint8Array, stream: Uint8Array): Uint8Array {
   const doc = new mupdf.PDFDocument(original);
@@ -117,7 +83,7 @@ const original = samplePdf();
 
 interface Case {
   readonly name: string;
-  readonly find: (text: PageText) => number;
+  readonly find: (state: PageState) => number;
   readonly length: number;
   readonly replacement: string;
   /** Text that must be in the saved page (spaces removed; MuPDF joins math glyphs). */
@@ -127,35 +93,36 @@ interface Case {
 const CASES: Case[] = [
   {
     name: '49-to-50',
-    find: (t) => find(t, '=49') + 1,
+    find: (t) => findGlyphs(t, '=49') + 1,
     length: 2,
     replacement: '50',
     expected: '=50−24=25',
   },
   {
     name: 'fraction-5-to-6',
-    find: (t) => find(t, '±5') + 1,
+    find: (t) => findGlyphs(t, '±5') + 1,
     length: 1,
     replacement: '6',
     expected: '7±6',
   },
   {
     name: 'root-54-to-64',
-    find: (t) => find(t, '54'),
+    find: (t) => findGlyphs(t, '54'),
     length: 2,
     replacement: '64',
     expected: '64',
   },
   {
     name: 'root-54-to-540',
-    find: (t) => find(t, '54'),
+    find: (t) => findGlyphs(t, '54'),
     length: 2,
     replacement: '540',
     expected: '540',
   },
   {
     name: 'B3-to-B4',
-    find: (t) => find(t, 'B.3', (g) => g[0]?.font !== g[2]?.font) + 2,
+    find: (t) =>
+      findGlyphs(t, 'B.3', (i) => t.text.glyphs[i]?.font !== t.text.glyphs[i + 2]?.font) + 2,
     length: 1,
     replacement: '4',
     expected: 'B.4',
@@ -164,23 +131,22 @@ const CASES: Case[] = [
 
 describe('glyph-level editing of the pdfTeX exam sheet', () => {
   it('without changes the content stream and the file stay byte for byte the same', () => {
-    const page = load(original);
-    expect(applyPatches(page.content.bytes, [])).toEqual(page.content.bytes);
+    const page = openPage(original);
+    expect(apply(page, []).bytes).toEqual(page.original);
     page.doc.destroy();
   });
 
   for (const testCase of CASES) {
     it(`${testCase.name}: changes only the edited glyphs and keeps the formula`, () => {
-      const page = load(original);
-      const start = testCase.find(page.text);
-      const glyphs = page.text.glyphs.slice(start, start + testCase.length);
-      const result = planGlyphEdit(page.content, page.text, page.fonts, {
-        start,
-        end: start + testCase.length,
-        text: testCase.replacement,
-      });
-      if (!result.ok) {
-        throw new Error(`${result.reason} ${result.missing} ${result.detail ?? ''}`);
+      const page = openPage(original);
+      const start = testCase.find(page.state);
+      const glyphs = page.state.text.glyphs.slice(start, start + testCase.length);
+      const applied = apply(page, [
+        glyphEdit(page.state, start, start + testCase.length, testCase.replacement),
+      ]);
+      const [result] = applied.results;
+      if (!result?.ok) {
+        throw new Error(JSON.stringify(result));
       }
       const saved = saveWith(original, result.bytes);
       const after = pageText(saved).replace(/\s+/g, '');
@@ -200,7 +166,7 @@ describe('glyph-level editing of the pdfTeX exam sheet', () => {
       expect(diff.box!.top).toBeLessThanOrEqual(y1 + glyphs[0]!.fontSize);
       if (Math.abs(result.widthChange) < 0.01) {
         // Same width: nothing but the edited glyphs moves, no bar is touched.
-        expect(result.adjustedRules).toBe(0);
+        expect(result.patches).toHaveLength(1);
         const x1 = Math.max(...glyphs.flatMap((g) => g.quad.map((p) => p.x)));
         expect(diff.box!.x1).toBeLessThanOrEqual(x1 + 1);
       }
@@ -211,7 +177,7 @@ describe('glyph-level editing of the pdfTeX exam sheet', () => {
         expect(qpdfCheck(saved).status).toBe(0);
       }
       // Undo = no edits: the original stream comes back exactly.
-      expect(applyPatches(page.content.bytes, [])).toEqual(page.content.bytes);
+      expect(apply(page, []).bytes).toEqual(page.original);
 
       if (OUT !== undefined) {
         mkdirSync(OUT, { recursive: true });
@@ -224,7 +190,7 @@ describe('glyph-level editing of the pdfTeX exam sheet', () => {
             diff,
             widthChange: result.widthChange,
             patches: result.patches.map((p) => ({
-              before: String.fromCharCode(...page.content.bytes.subarray(p.start, p.end)),
+              before: String.fromCharCode(...page.original.subarray(p.start, p.end)),
               after: String.fromCharCode(...p.bytes),
             })),
             textAfter: after,
