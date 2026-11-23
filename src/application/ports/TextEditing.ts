@@ -1,13 +1,80 @@
 import type { DocumentId } from '../../domain/document';
-import type { Rect } from '../../domain/geometry';
-import type { EditableBlock } from '../../domain/objects';
+import type { Point } from '../../domain/geometry';
+import type { LineEdit, Script } from '../../domain/pdf-text';
 
-/** Reading and replacing text that is already in the PDF. */
+/** Corners in display space: bottom-left, bottom-right, top-right, top-left (of the text). */
+export type Quad = readonly [Point, Point, Point, Point];
+
+/** One editable position of a line: a glyph of the PDF or a space read from a gap. */
+export interface TextUnitView {
+  readonly kind: 'glyph' | 'space';
+  readonly text: string;
+  /** A glyph without known meaning: kept as it is, can be deleted but is never guessed. */
+  readonly atomic: boolean;
+  readonly script: Script;
+  /** Distance along the line (points) where the unit starts and ends. */
+  readonly start: number;
+  readonly end: number;
+  readonly quad: Quad;
+  /** Font name from the PDF (subset prefix removed). */
+  readonly font: string;
+  /** The font is a TeX font (Computer/Latin Modern, AMS). */
+  readonly tex: boolean;
+  /** Written with a bundled fallback font (the original font lacked the character). */
+  readonly fallback: boolean;
+}
+
+export interface TextLineView {
+  readonly index: number;
+  readonly block: number;
+  /** Start of the main baseline (display space) and unit vectors along it and up from it. */
+  readonly origin: Point;
+  readonly along: Point;
+  readonly up: Point;
+  /** Main font size of the line (points). */
+  readonly em: number;
+  /** All glyphs are invisible (an OCR layer over a picture). */
+  readonly invisible: boolean;
+  /** Text as copied (Unicode scripts: b², x₁,₂). */
+  readonly text: string;
+  readonly quad: Quad;
+  readonly units: readonly TextUnitView[];
+}
+
+export interface TextBlockView {
+  readonly index: number;
+  readonly lines: readonly number[];
+  readonly quad: Quad;
+}
+
+export interface PageTextView {
+  readonly pageIndex: number;
+  /** Number of edits applied to the page. */
+  readonly edits: number;
+  readonly lines: readonly TextLineView[];
+  readonly blocks: readonly TextBlockView[];
+}
+
+export interface TextEditOutcome {
+  readonly ok: boolean;
+  /** Characters that went to a fallback font. */
+  readonly fallbackText: string;
+  readonly reason: string | null;
+}
+
+export interface TextEditsResult {
+  readonly view: PageTextView;
+  /** Result of the last edit (null when there are none). */
+  readonly last: TextEditOutcome | null;
+}
+
+/** Editing the PDF's own text in place (glyph level, see ADR-002). */
 export interface PdfTextEditing {
-  /** Paragraphs and lines of text on a page (display space). */
-  getEditableText(id: DocumentId, pageIndex: number): Promise<readonly EditableBlock[]>;
-  /** Whether the original text inside `rects` (PDF space) can be deleted when saving. */
-  canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Promise<boolean>;
-  /** The font file the PDF embeds under this name, if it is TrueType/OpenType. */
-  getEmbeddedFont(id: DocumentId, pageIndex: number, fontName: string): Promise<Uint8Array | null>;
+  getTextModel(id: DocumentId, pageIndex: number): Promise<PageTextView>;
+  /** Sets the edits of a page (in order); the document then renders and searches the result. */
+  setPageTextEdits(
+    id: DocumentId,
+    pageIndex: number,
+    edits: readonly LineEdit[],
+  ): Promise<TextEditsResult>;
 }

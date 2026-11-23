@@ -5,6 +5,8 @@ import type {
   EngineLoadProgress,
   OpenDocumentResult,
   PageBitmap,
+  PageTextView,
+  TextEditsResult,
   PdfDocumentLoader,
   PdfEngineLoader,
   ExportResources,
@@ -17,8 +19,8 @@ import type {
   SearchOptions,
 } from '../../application/ports';
 import type { DocumentId, PageLink, SearchResult, TextLine } from '../../domain/document';
-import type { Rect } from '../../domain/geometry';
-import type { EditableBlock, EditObject } from '../../domain/objects';
+import type { EditObject, PageTextEdit } from '../../domain/objects';
+import type { LineEdit } from '../../domain/pdf-text';
 import type { PdfWorkerApi } from './pdf.worker';
 
 /** A broken or hostile file must not block the app forever. */
@@ -50,8 +52,7 @@ export class WorkerPdfEngine
     PdfTextExtractor,
     PdfDocumentWriter,
     PdfTextEditing,
-    FontInspector,
-    PdfTextEditing
+    FontInspector
 {
   private worker: Worker;
   private remote: Comlink.Remote<PdfWorkerApi>;
@@ -136,8 +137,9 @@ export class WorkerPdfEngine
     id: DocumentId,
     objects: readonly EditObject[],
     resources: ExportResources,
+    textEdits: readonly PageTextEdit[] = [],
   ): Promise<Uint8Array> {
-    return unwrap(await this.remote.exportDocument(id, objects, resources));
+    return unwrap(await this.remote.exportDocument(id, objects, resources, textEdits));
   }
 
   async inspectFont(bytes: Uint8Array, required?: string): Promise<FontCheck> {
@@ -145,20 +147,16 @@ export class WorkerPdfEngine
     return unwrap(await this.remote.inspectFont(bytes, required));
   }
 
-  async getEditableText(id: DocumentId, pageIndex: number): Promise<readonly EditableBlock[]> {
-    return unwrap(await this.remote.getEditableText(id, pageIndex));
+  async getTextModel(id: DocumentId, pageIndex: number): Promise<PageTextView> {
+    return unwrap(await this.remote.getTextModel(id, pageIndex));
   }
 
-  async canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Promise<boolean> {
-    return unwrap(await this.remote.canRemoveText(id, pageIndex, rects));
-  }
-
-  async getEmbeddedFont(
+  async setPageTextEdits(
     id: DocumentId,
     pageIndex: number,
-    fontName: string,
-  ): Promise<Uint8Array | null> {
-    return unwrap(await this.remote.getEmbeddedFont(id, pageIndex, fontName));
+    edits: readonly LineEdit[],
+  ): Promise<TextEditsResult> {
+    return unwrap(await this.remote.setPageTextEdits(id, pageIndex, edits));
   }
 
   private async startLoading(): Promise<void> {

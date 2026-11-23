@@ -66,7 +66,7 @@ const newId = (): string => `r${++counter}`;
 
 function build(lines: EditableLine[], font: ReplacementFont = unusable): TextObject {
   const object = buildReplacement(
-    { page, lines, removal: 'remove', background: '#fafafa', font },
+    { page, lines, removal: 'cover', background: '#fafafa', font },
     layout,
     newId,
   );
@@ -105,7 +105,7 @@ describe('replacing a line', () => {
     expect(object.replaces).toMatchObject({
       originalText: 'tekst',
       originalFont: 'LMRoman10-Regular',
-      removal: 'remove',
+      removal: 'cover',
       background: '#fafafa',
       font: 'unusable',
     });

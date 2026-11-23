@@ -1,4 +1,4 @@
-import type { DocumentId, PageInfo } from '../../domain/document';
+import type { PageInfo } from '../../domain/document';
 import type { FontMatch } from '../../domain/fonts';
 import { matchFont } from '../../domain/fonts';
 import type { Rect } from '../../domain/geometry';
@@ -20,11 +20,10 @@ import {
   guessAlignment,
   joinParagraph,
   LINE_BOX_FACTOR,
-  REQUIRED_CHARACTERS,
 } from '../../domain/objects';
 import type { Command } from '../commands';
 import { AddObjectsCommand, UpdateObjectsCommand } from '../commands';
-import type { FontInspector, FontProvider, PdfTextEditing, TextLayoutEngine } from '../ports';
+import type { TextLayoutEngine } from '../ports';
 import type { IdGenerator, PageLookup } from './objectEditing';
 import { DEFAULT_TEXT_STYLE, relayoutText } from './textEditing';
 
@@ -48,12 +47,6 @@ export interface ReplacementFont {
   readonly substitute: FontMatch;
 }
 
-export interface ReplacementFontDeps {
-  readonly engine: PdfTextEditing;
-  readonly inspector: FontInspector;
-  readonly fonts: FontProvider;
-}
-
 function uniqueCharacters(text: string): string {
   return [...new Set(Array.from(text))].join('');
 }
@@ -67,17 +60,10 @@ export function missingCharacters(text: string, available: string): string {
     .join('');
 }
 
-/**
- * Uses the font embedded in the PDF when it is a complete TrueType/OpenType font with all
- * needed characters; otherwise picks the most similar bundled font. Subsets (typical for LaTeX)
- * and Type 1 fonts end up with the substitute.
- */
-export async function chooseReplacementFont(
-  id: DocumentId,
-  pageIndex: number,
-  line: EditableLine,
-  deps: ReplacementFontDeps,
-): Promise<ReplacementFont> {
+/** Most similar bundled font for the text of an OCR layer (its own font is never usable). */
+export function substituteFont(
+  line: Pick<EditableLine, 'fontName' | 'serif' | 'monospace' | 'bold' | 'italic'>,
+): ReplacementFont {
   const substitute = matchFont({
     name: line.fontName,
     serif: line.serif,
@@ -85,43 +71,7 @@ export async function chooseReplacementFont(
     bold: line.bold,
     italic: line.italic,
   });
-  const fallback = (status: ReplacementFont['status'], missing: string): ReplacementFont => ({
-    ...substitute,
-    status,
-    missing,
-    substitute,
-  });
-  const bytes = await deps.engine.getEmbeddedFont(id, pageIndex, line.fontName);
-  if (bytes === null) {
-    return fallback('unusable', '');
-  }
-  const required = uniqueCharacters(REQUIRED_CHARACTERS + line.text);
-  const check = await deps.inspector.inspectFont(bytes, required);
-  if (!check.valid) {
-    return fallback('unusable', '');
-  }
-  if (check.missing.trim() !== '') {
-    return fallback('missing-glyphs', check.missing.replace(/\s/gu, ''));
-  }
-  try {
-    const family = await deps.fonts.addFamily(
-      line.fontName,
-      [{ style: 'regular', bytes }],
-      'embedded',
-    );
-    return {
-      family: family.id,
-      bold: false,
-      italic: false,
-      status: 'embedded',
-      missing: '',
-      embeddedCharacters: required,
-      substitute,
-    };
-  } catch {
-    // The browser refused the font file (e.g. a damaged subset).
-    return fallback('unusable', '');
-  }
+  return { ...substitute, status: 'unusable', missing: '', substitute };
 }
 
 export interface ReplacementRequest {

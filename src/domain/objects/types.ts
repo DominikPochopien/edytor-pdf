@@ -100,10 +100,10 @@ export interface TextReplacement {
   /** Name of the original font (without the subset prefix "ABCDEF+"). */
   readonly originalFont: string;
   /**
-   * "remove": the original glyphs are deleted from the page content when saving.
-   * "cover": they cannot be deleted and are hidden under a rectangle of `background` colour.
+   * "cover": the visible letters are a picture (a scan with an invisible OCR layer), so they are
+   * hidden under a rectangle of `background` colour. (Real text is edited in place instead.)
    */
-  readonly removal: 'remove' | 'cover';
+  readonly removal: 'cover';
   /** Page colour behind the original text (used for the cover and on screen). */
   readonly background: HexColor;
   /**

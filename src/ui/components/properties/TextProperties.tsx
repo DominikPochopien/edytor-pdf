@@ -80,21 +80,14 @@ function ReplacementNote({
   readonly fontName: string;
 }) {
   const { t } = useTranslation();
-  const covered = replaces.removal === 'cover';
   return (
     <div className="space-y-2 px-4 pt-3 text-xs" data-testid="replacement-note">
       <p
         data-testid="replacement-removal"
         data-removal={replaces.removal}
-        className={
-          covered
-            ? 'rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100'
-            : 'text-neutral-600 dark:text-neutral-300'
-        }
+        className="rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100"
       >
-        {covered
-          ? t('replacement.covered', { color: replaces.background })
-          : t('replacement.removed')}
+        {t('replacement.covered', { color: replaces.background })}
       </p>
       <p
         data-testid="replacement-font"

@@ -4,9 +4,15 @@ import wasmUrl from '@mupdf-wasm?url';
 import type { Result } from '../../application/errors';
 import { fail, ok } from '../../application/errors';
 import type { DocumentId, PageLink, SearchResult, TextLine } from '../../domain/document';
-import type { ExportResources, FontCheck } from '../../application/ports';
-import type { Rect } from '../../domain/geometry';
-import type { EditableBlock, EditObject } from '../../domain/objects';
+import type {
+  ExportResources,
+  FontCheck,
+  PageTextView,
+  TextEditsResult,
+} from '../../application/ports';
+import type { EditObject, PageTextEdit } from '../../domain/objects';
+import type { LineEdit } from '../../domain/pdf-text';
+import { BUNDLED_FAMILIES } from '../fonts/catalog';
 import { fetchWithProgress } from './fetchWithProgress';
 import type { EngineOpenResult } from './MupdfEngine';
 import { MupdfEngine } from './MupdfEngine';
@@ -15,6 +21,52 @@ let engine: MupdfEngine | null = null;
 
 function withEngine<T>(action: (e: MupdfEngine) => Result<T>): Result<T> {
   return engine === null ? fail('engine-load-failed', 'Engine not loaded') : action(engine);
+}
+
+/** Bundled font file of a key like "latin-modern:italic", from the app's own fonts folder. */
+async function fetchBundledFont(key: string): Promise<Uint8Array> {
+  const [familyId = '', style = 'regular'] = key.split(':');
+  const family = BUNDLED_FAMILIES.find((f) => f.id === familyId);
+  if (family === undefined) {
+    throw new Error(`Unknown font ${key}`);
+  }
+  const url = new URL(
+    `${import.meta.env.BASE_URL}fonts/${family.file}-${style}.${family.extension}`,
+    self.location.origin,
+  );
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} for ${url.pathname}`);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+const MAX_FONT_ROUNDS = 4;
+
+/** Sets the edits of a page, loading fallback fonts the edits need. */
+async function applyTextEdits(
+  id: DocumentId,
+  pageIndex: number,
+  edits: readonly LineEdit[],
+): Promise<Result<TextEditsResult>> {
+  for (let round = 0; round < MAX_FONT_ROUNDS; round++) {
+    const result = withEngine((e) => e.setPageTextEdits(id, pageIndex, edits));
+    if (!result.ok) {
+      return result;
+    }
+    if (result.value.status === 'ok') {
+      return ok({ view: result.value.view, last: result.value.last });
+    }
+    try {
+      for (const key of result.value.keys) {
+        const bytes = await fetchBundledFont(key);
+        engine?.provideFontFile(key, bytes);
+      }
+    } catch (error) {
+      return fail('save-failed', error instanceof Error ? error.message : String(error));
+    }
+  }
+  return fail('save-failed', 'Fallback fonts could not be loaded');
 }
 
 export interface RenderedBitmap {
@@ -79,28 +131,40 @@ const api = {
     return withEngine((e) => e.inspectFont(bytes, required));
   },
 
-  getEditableText(id: DocumentId, pageIndex: number): Result<EditableBlock[]> {
-    return withEngine((e) => e.getEditableText(id, pageIndex));
+  getTextModel(id: DocumentId, pageIndex: number): Result<PageTextView> {
+    return withEngine((e) => e.getTextModel(id, pageIndex));
   },
 
-  canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Result<boolean> {
-    return withEngine((e) => e.canRemoveText(id, pageIndex, rects));
-  },
-
-  getEmbeddedFont(id: DocumentId, pageIndex: number, fontName: string): Result<Uint8Array | null> {
-    return withEngine((e) => e.getEmbeddedFont(id, pageIndex, fontName));
+  async setPageTextEdits(
+    id: DocumentId,
+    pageIndex: number,
+    edits: readonly LineEdit[],
+  ): Promise<Result<TextEditsResult>> {
+    return applyTextEdits(id, pageIndex, edits);
   },
 
   getLinks(id: DocumentId, pageIndex: number): Result<PageLink[]> {
     return withEngine((e) => e.getLinks(id, pageIndex));
   },
 
-  exportDocument(
+  async exportDocument(
     id: DocumentId,
     objects: readonly EditObject[],
     resources: ExportResources,
-  ): Result<Uint8Array> {
-    const result = withEngine((e) => e.exportDocument(id, objects, resources));
+    textEdits: readonly PageTextEdit[],
+  ): Promise<Result<Uint8Array>> {
+    // Every edited page is prepared first (its fallback fonts loaded).
+    for (const pageIndex of new Set(textEdits.map((e) => e.pageIndex))) {
+      const applied = await applyTextEdits(
+        id,
+        pageIndex,
+        textEdits.filter((e) => e.pageIndex === pageIndex).map((e) => e.edit),
+      );
+      if (!applied.ok) {
+        return applied;
+      }
+    }
+    const result = withEngine((e) => e.exportDocument(id, objects, resources, textEdits));
     return result.ok ? Comlink.transfer(result, [result.value.buffer]) : result;
   },
 };

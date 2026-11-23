@@ -13,11 +13,15 @@ import type {
 } from '../../domain/document';
 import type { Rect } from '../../domain/geometry';
 import { normalizeRotation } from '../../domain/geometry';
-import type { ExportResources, FontCheck } from '../../application/ports';
-import type { EditableBlock, EditObject } from '../../domain/objects';
+import type { ExportResources, FontCheck, PageTextView } from '../../application/ports';
+import type { EditObject, PageTextEdit } from '../../domain/objects';
+import { textEditsOnPage } from '../../domain/objects';
+import type { LineEdit } from '../../domain/pdf-text';
 import type { ExportSource } from './documentExporter';
 import { DocumentExporter } from './documentExporter';
-import { editableBlocks, embeddedFontFile } from './textInspection';
+import type { FontFileSource } from './fallbackFonts';
+import type { TextEditsApplied } from './pageText';
+import { TextEditStore } from './pageText';
 import { classifyEngineError, looksLikePdf } from './engineErrors';
 
 export type MupdfModule = typeof Mupdf;
@@ -56,6 +60,8 @@ interface OpenDocument {
   readonly password: string | undefined;
   readonly pages: Map<number, Mupdf.PDFPage>;
   readonly info: DocumentInfo;
+  /** Edits of the pages' own text (applied to `doc`). */
+  readonly text: TextEditStore;
 }
 
 function toRect([x0, y0, x1, y1]: readonly number[]): Rect {
@@ -160,44 +166,98 @@ export class MupdfEngine {
 
   private readonly exporter: DocumentExporter;
 
-  constructor(private readonly mupdf: MupdfModule) {
+  private readonly fontFiles = new Map<string, Uint8Array>();
+
+  constructor(
+    private readonly mupdf: MupdfModule,
+    private readonly bundledFonts: FontFileSource = () => null,
+  ) {
     this.exporter = new DocumentExporter(mupdf);
   }
 
-  /** Returns the bytes of the file to save: the original with the objects applied. */
+  /**
+   * Returns the bytes of the file to save: the original with the edited page text and the
+   * objects applied. With no changes at all the original bytes come back untouched.
+   */
   exportDocument(
     id: DocumentId,
     objects: readonly EditObject[],
     resources: ExportResources,
+    textEdits: readonly PageTextEdit[] = [],
   ): Result<Uint8Array> {
     return this.guard(() => {
       const entry = this.documents.get(id);
       if (entry === undefined) {
         return fail('document-closed', id);
       }
-      return ok(this.exporter.export(this.sourceOf(entry), objects, resources));
-    });
-  }
-
-  /** Lines and paragraphs of text that the user can edit (display space). */
-  getEditableText(id: DocumentId, pageIndex: number): Result<EditableBlock[]> {
-    return this.withPage(id, pageIndex, (page) => ok(editableBlocks(page)));
-  }
-
-  /** Whether the text in `rects` (PDF space) can be deleted from the page when saving. */
-  canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Result<boolean> {
-    return this.guard(() => {
-      const entry = this.documents.get(id);
-      if (entry === undefined) {
-        return fail('document-closed', id);
+      const pages = [...new Set(textEdits.map((e) => e.pageIndex))];
+      for (const pageIndex of pages) {
+        const page = entry.info.pages[pageIndex];
+        if (page === undefined) {
+          continue;
+        }
+        const applied = entry.text.apply(
+          entry.doc,
+          page,
+          textEditsOnPage({ objects: [], textEdits }, pageIndex),
+        );
+        entry.pages.delete(pageIndex);
+        if (applied.status === 'needs-fonts') {
+          return fail('save-failed', `Fonts not loaded: ${applied.keys.join(', ')}`);
+        }
       }
-      return ok(this.exporter.canRemoveText(this.sourceOf(entry), pageIndex, rects));
+      const edited = pages.filter((p) => entry.text.hasEdits(p));
+      if (objects.length === 0 && edited.length === 0) {
+        return ok(entry.bytes.slice());
+      }
+      return ok(
+        this.exporter.export(this.sourceOf(entry), objects, resources, (doc) => {
+          for (const pageIndex of edited) {
+            entry.text.writeInto(doc, pageIndex);
+          }
+        }),
+      );
     });
   }
 
-  /** The font file the PDF embeds for `fontName`, when it is TrueType/OpenType (else null). */
-  getEmbeddedFont(id: DocumentId, pageIndex: number, fontName: string): Result<Uint8Array | null> {
-    return this.withPage(id, pageIndex, (page) => ok(embeddedFontFile(page, fontName)));
+  /** The page's own text for the editor: lines, units and their boxes (display space). */
+  getTextModel(id: DocumentId, pageIndex: number): Result<PageTextView> {
+    return this.withPage(id, pageIndex, (_page, entry) => {
+      const info = entry.info.pages[pageIndex];
+      return info === undefined
+        ? fail('render-failed', 'page')
+        : ok(entry.text.current(entry.doc, info));
+    });
+  }
+
+  /**
+   * Sets the text edits of a page. The open document is updated, so rendering, the text layer
+   * and search show the result. May ask for fallback font files first ("needs-fonts").
+   */
+  setPageTextEdits(
+    id: DocumentId,
+    pageIndex: number,
+    edits: readonly LineEdit[],
+  ): Result<TextEditsApplied> {
+    return this.withPage(id, pageIndex, (_page, entry) => {
+      const info = entry.info.pages[pageIndex];
+      if (info === undefined) {
+        return fail('render-failed', 'page');
+      }
+      const applied = entry.text.apply(entry.doc, info, edits);
+      // The page object changed: load it again for rendering and text extraction.
+      entry.pages.get(pageIndex)?.destroy();
+      entry.pages.delete(pageIndex);
+      return ok(applied);
+    });
+  }
+
+  /** A bundled font file the worker loaded for fallback text ("latin-modern:regular"). */
+  provideFontFile(key: string, bytes: Uint8Array): void {
+    this.fontFiles.set(key, bytes);
+    for (const entry of this.documents.values()) {
+      entry.text.provideFontFile(key, bytes);
+    }
   }
 
   /** Checks that a font file can be used and which of the `required` characters it lacks. */
@@ -254,7 +314,11 @@ export class MupdfEngine {
         isEncrypted: encrypted,
         wasRepaired: pdf.wasRepaired(),
       };
-      this.documents.set(id, { doc: pdf, pages: new Map(), info, bytes, password });
+      const text = new TextEditStore(
+        this.mupdf,
+        (key) => this.fontFiles.get(key) ?? this.bundledFonts(key),
+      );
+      this.documents.set(id, { doc: pdf, pages: new Map(), info, bytes, password, text });
       return ok({ status: 'opened', document: info });
     });
   }
@@ -267,6 +331,7 @@ export class MupdfEngine {
     for (const page of entry.pages.values()) {
       page.destroy();
     }
+    entry.text.forget();
     entry.doc.destroy();
     this.documents.delete(id);
   }

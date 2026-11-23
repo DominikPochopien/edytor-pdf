@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { Command } from '../../application/commands';
 import { toAppError } from '../../application/errors';
 import type { DrawingTool, EditorTool, PathTool } from '../../application/ports';
-import type { PageLookup, ReplacementFont, StylePatch } from '../../application/use-cases';
+import type { PageLookup, StylePatch } from '../../application/use-cases';
 import {
   copyObjects,
   createInk,
@@ -11,9 +11,6 @@ import {
   createShape,
   createText,
   createWhiteout,
-  chooseReplacementFont,
-  createReplacement,
-  displayRectToPdf,
   editWithSubstitute,
   needsSubstitute,
   eraseObjects,
@@ -30,14 +27,7 @@ import {
   transformObject,
 } from '../../application/use-cases';
 import type { Point } from '../../domain/geometry';
-import type { DocumentId } from '../../domain/document';
-import type {
-  DisplayFrame,
-  EditableLine,
-  HexColor,
-  ObjectId,
-  TextStyle,
-} from '../../domain/objects';
+import type { DisplayFrame, HexColor, ObjectId, TextStyle } from '../../domain/objects';
 import { findObject } from '../../domain/objects';
 import { logDev } from '../app/devLog';
 import { useServices } from '../app/services';
@@ -65,12 +55,6 @@ export interface EditorActions {
   readonly transform: (id: ObjectId, display: DisplayFrame, kind: 'move' | 'transform') => void;
   readonly addText: (pageIndex: number, display: DisplayFrame, text: string) => void;
   readonly finishTextEdit: (id: ObjectId, text: string, display: DisplayFrame) => void;
-  /** Replaces lines of the PDF's own text with an editable text box and starts editing it. */
-  readonly replaceText: (
-    pageIndex: number,
-    lines: readonly EditableLine[],
-    background: HexColor,
-  ) => Promise<void>;
   readonly changeText: (id: ObjectId, change: TextChange) => Promise<void>;
   readonly pickColor: (color: HexColor) => void;
   readonly nudge: (dx: number, dy: number) => void;
@@ -84,9 +68,6 @@ export interface EditorActions {
   readonly reshape: (id: ObjectId, change: (display: DisplayFrame) => DisplayFrame) => void;
 }
 
-/** Font decisions per document and PDF font name (checking a font takes a moment). */
-const replacementFonts = new Map<string, Promise<ReplacementFont>>();
-
 const pageLookup: PageLookup = (pageIndex) =>
   useViewerStore.getState().document?.info.pages[pageIndex];
 
@@ -95,7 +76,7 @@ const pageLookup: PageLookup = (pageIndex) =>
  * executed by the EditorSession, so it can be undone.
  */
 export function useEditorActions(): EditorActions {
-  const { editor, newId, fonts, loadTextLayout, textEditing, fontInspector } = useServices();
+  const { editor, newId, fonts, loadTextLayout } = useServices();
 
   return useMemo<EditorActions>(() => {
     const model = () => editor.snapshot.model;
@@ -122,25 +103,6 @@ export function useEditorActions(): EditorActions {
       logDev('Editing failed', error);
       useViewerStore.getState().showError(toAppError(error).code);
     };
-    const replacementFont = (
-      documentId: DocumentId,
-      pageIndex: number,
-      line: EditableLine,
-    ): Promise<ReplacementFont> => {
-      const key = `${documentId}:${line.fontName}:${line.bold}:${line.italic}`;
-      let pending = replacementFonts.get(key);
-      if (pending === undefined) {
-        pending = chooseReplacementFont(documentId, pageIndex, line, {
-          engine: textEditing,
-          inspector: fontInspector,
-          fonts,
-        });
-        replacementFonts.set(key, pending);
-        pending.catch(() => replacementFonts.delete(key));
-      }
-      return pending;
-    };
-
     return {
       undo: () => {
         editor.undo();
@@ -226,42 +188,6 @@ export function useEditorActions(): EditorActions {
           })
           .catch(reportError);
       },
-      replaceText: async (pageIndex, lines, background) => {
-        const page = pageLookup(pageIndex);
-        const documentId = useViewerStore.getState().document?.info.id;
-        const [first] = lines;
-        if (page === undefined || documentId === undefined || first === undefined) {
-          return;
-        }
-        try {
-          const rects = lines.map((line) => displayRectToPdf(line.bbox, page));
-          const [removable, font] = await Promise.all([
-            textEditing.canRemoveText(documentId, pageIndex, rects),
-            replacementFont(documentId, pageIndex, first),
-          ]);
-          await fonts.ensureLoaded([
-            textFontKey({ fontFamily: font.family, bold: font.bold, italic: font.italic }, fonts),
-          ]);
-          const layout = await loadTextLayout();
-          const command = createReplacement(
-            { page, lines, removal: removable ? 'remove' : 'cover', background, font },
-            layout,
-            newId,
-          );
-          if (command === null) {
-            return;
-          }
-          run(command);
-          const created = editor.snapshot.model.objects.at(-1);
-          if (created !== undefined) {
-            const store = useEditorStore.getState();
-            store.select([created.id]);
-            store.requestEditing(created.id);
-          }
-        } catch (error) {
-          reportError(error);
-        }
-      },
       changeText: async (id, change) => {
         const object = findObject(model(), id);
         if (object?.kind !== 'text') {
@@ -335,5 +261,5 @@ export function useEditorActions(): EditorActions {
         run(reshapeObject(model(), id, pageLookup, change, Date.now()));
       },
     };
-  }, [editor, newId, fonts, loadTextLayout, textEditing, fontInspector]);
+  }, [editor, newId, fonts, loadTextLayout]);
 }
