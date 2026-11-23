@@ -54,6 +54,8 @@ export interface PageRule {
   readonly thickness: number;
   /** Operations whose operands give the geometry (m and l, or re). */
   readonly operations: readonly number[];
+  /** The painting operation (S, f…), replaced by "n" to remove the rule. */
+  readonly paintOperation: number;
   readonly ctm: Matrix;
   readonly kind: 'stroke' | 'rect';
 }
@@ -272,7 +274,7 @@ class Interpreter {
         break;
       case 'S':
       case 's':
-        this.finishPath('stroke');
+        this.finishPath('stroke', op.index);
         break;
       case 'f':
       case 'F':
@@ -281,10 +283,10 @@ class Interpreter {
       case 'B*':
       case 'b':
       case 'b*':
-        this.finishPath('fill');
+        this.finishPath('fill', op.index);
         break;
       case 'n':
-        this.finishPath(null);
+        this.finishPath(null, op.index);
         break;
       default:
         break;
@@ -295,7 +297,7 @@ class Interpreter {
     return applyToPoint(this.state.ctm, { x, y });
   }
 
-  private finishPath(paint: 'stroke' | 'fill' | null): void {
+  private finishPath(paint: 'stroke' | 'fill' | null, paintOperation: number): void {
     if (paint === 'stroke' && this.pathSegments.length === 1) {
       const [segment] = this.pathSegments;
       if (segment !== undefined) {
@@ -306,6 +308,7 @@ class Interpreter {
           to: segment.to,
           thickness: this.state.lineWidth * scale,
           operations: segment.ops,
+          paintOperation,
           ctm: this.state.ctm,
           kind: 'stroke',
         });
@@ -327,6 +330,7 @@ class Interpreter {
             to: along ? mid(p1, p2) : mid(p3, p2),
             thickness: Math.min(lengthA, lengthB),
             operations: rect.ops,
+            paintOperation,
             ctm: this.state.ctm,
             kind: 'rect',
           });

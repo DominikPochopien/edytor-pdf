@@ -1,5 +1,6 @@
 import {
   GLYPH_LIST,
+  TEX_ENCODINGS,
   MAC_ROMAN_ENCODING,
   STANDARD_ENCODING,
   WIN_ANSI_ENCODING,
@@ -58,6 +59,66 @@ function componentToUnicode(component: string): string | null {
   return null;
 }
 
+/** Pieces of extensible TeX delimiters (Unicode "bracket pieces"). */
+const TEX_PIECES: Readonly<Record<string, string>> = {
+  parenlefttp: '\u239b',
+  parenleftex: '\u239c',
+  parenleftbt: '\u239d',
+  parenrighttp: '\u239e',
+  parenrightex: '\u239f',
+  parenrightbt: '\u23a0',
+  bracketlefttp: '\u23a1',
+  bracketleftex: '\u23a2',
+  bracketleftbt: '\u23a3',
+  bracketrighttp: '\u23a4',
+  bracketrightex: '\u23a5',
+  bracketrightbt: '\u23a6',
+  bracelefttp: '\u23a7',
+  braceleftmid: '\u23a8',
+  braceleftbt: '\u23a9',
+  braceex: '\u23aa',
+  bracerighttp: '\u23ab',
+  bracerightmid: '\u23ac',
+  bracerightbt: '\u23ad',
+  radicalbt: '\u221a',
+  hatwide: '\u02c6',
+  tildewide: '\u02dc',
+  coproducttext: '\u2210',
+  unionmultitext: '\u228e',
+  unionsqtext: '\u2a06',
+  circledottext: '\u2a00',
+  circleplustext: '\u2a01',
+  circlemultiplytext: '\u2a02',
+  contintegraltext: '\u222e',
+  logicalandtext: '\u22c0',
+  logicalortext: '\u22c1',
+  uniontext: '\u22c3',
+  intersectiontext: '\u22c2',
+  summationtext: '\u2211',
+  producttext: '\u220f',
+  integraltext: '\u222b',
+};
+
+/** Size variants of TeX math glyphs: "parenleftBig", "summationdisplay", "hatwider"… */
+const TEX_SIZE_SUFFIX = /(big|Big|bigg|Bigg|display|wider|widest)$/;
+
+function texName(name: string): string | null {
+  const piece = TEX_PIECES[name];
+  if (piece !== undefined) {
+    return piece;
+  }
+  const base = name.replace(TEX_SIZE_SUFFIX, '');
+  if (base !== name) {
+    return (
+      TEX_PIECES[base] ??
+      TEX_PIECES[`${base}text`] ??
+      TEX_PIECES[`${base}wide`] ??
+      componentToUnicode(base)
+    );
+  }
+  return null;
+}
+
 /**
  * Unicode text of a glyph name (Adobe Glyph List specification: suffix after "." ignored,
  * ligature components joined by "_", uniXXXX and uXXXX[XX] forms), extended with TeX names.
@@ -68,8 +129,85 @@ export function glyphNameToUnicode(name: string): string | null {
   if (base === '') {
     return null;
   }
-  const parts = base.split('_').map(componentToUnicode);
+  const parts = base.split('_').map((part) => componentToUnicode(part) ?? texName(part));
   return parts.every((p): p is string => p !== null) ? parts.join('') : null;
+}
+
+/** Blackboard bold letters of msbm (its glyphs are named like plain letters). */
+const BLACKBOARD: Readonly<Record<string, string>> = {
+  C: '\u2102',
+  H: '\u210d',
+  N: '\u2115',
+  P: '\u2119',
+  Q: '\u211a',
+  R: '\u211d',
+  Z: '\u2124',
+};
+const DOUBLE_STRUCK_A = 0x1d538;
+const LETTER_A = 0x41;
+
+function blackboard(letter: string): string {
+  return (
+    BLACKBOARD[letter] ??
+    String.fromCodePoint(DOUBLE_STRUCK_A + (letter.codePointAt(0) ?? LETTER_A) - LETTER_A)
+  );
+}
+
+/** TeX font family of a font name (Computer Modern, Latin Modern, AMS symbols), or null. */
+export function texFamily(fontName: string): string | null {
+  const name = fontName.replace(/^[A-Z]{6}\+/, '').toLowerCase();
+  if (/^(cmmi|cmmib|lmmathitalic)/.test(name)) {
+    return 'cmmi';
+  }
+  if (/^(cmsy|cmbsy|lmmathsymbols)/.test(name)) {
+    return 'cmsy';
+  }
+  if (/^(cmex|lmmathextension)/.test(name)) {
+    return 'cmex';
+  }
+  if (name.startsWith('msam')) {
+    return 'msam';
+  }
+  if (name.startsWith('msbm')) {
+    return 'msbm';
+  }
+  if (/^(cmtt|cmitt|cmsltt|lmmono)/.test(name)) {
+    return 'cmtt';
+  }
+  if (/^(cmti|cmbxti)/.test(name)) {
+    return 'cmti';
+  }
+  if (/^(cm[a-z]*\d|lmroman|lmsans)/.test(name)) {
+    return 'cmr';
+  }
+  return null;
+}
+
+const texTables = new Map<string, readonly (string | null)[]>();
+
+/**
+ * Meaning of a code in a TeX font when the PDF gives no usable mapping (no ToUnicode, glyph
+ * names like "a65"): the font's standard TeX encoding (from the AMS Type 1 fonts).
+ */
+export function texCodeToUnicode(family: string, code: number): string | null {
+  let table = texTables.get(family);
+  if (table === undefined) {
+    table = decodeEncoding(TEX_ENCODINGS[family] ?? '');
+    texTables.set(family, table);
+  }
+  const name = table[code];
+  if (name === undefined || name === null) {
+    return null;
+  }
+  if (family === 'msbm' && /^[A-Z]$/.test(name)) {
+    return blackboard(name);
+  }
+  return glyphNameToUnicode(name);
+}
+
+/** Whether a TeX font's ASCII letter really means a blackboard letter (msbm "R" = ℝ). */
+export function texLetterOverride(family: string | null, text: string): string | null {
+  return family === 'msbm' && /^[A-Z]$/.test(text) ? blackboard(text) : null;
 }
 
 /** All glyph names that produce exactly this text (used to find a code for a typed character). */

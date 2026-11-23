@@ -57,6 +57,34 @@ def encoding(names: list[str]) -> str:
     return ' '.join(n or '-' for n in cleaned)
 
 
+TEX_FONTS = {
+    # family: font file whose built-in encoding is used (AMS/BlueSky Type 1 fonts in TeX Live)
+    'cmr': 'cm/cmr10.pfb',
+    'cmti': 'cm/cmti10.pfb',
+    'cmtt': 'cm/cmtt10.pfb',
+    'cmmi': 'cm/cmmi10.pfb',
+    'cmsy': 'cm/cmsy10.pfb',
+    'cmex': 'cm/cmex10.pfb',
+    'msam': 'symbols/msam10.pfb',
+    'msbm': 'symbols/msbm10.pfb',
+}
+AMS_DIR = Path('/usr/share/texlive/texmf-dist/fonts/type1/public/amsfonts')
+
+
+def builtin_encoding(path: Path) -> list[str]:
+    data = path.read_bytes()
+    if data[0] == 0x80:
+        # PFB: the first segment is the clear-text part.
+        length = int.from_bytes(data[2:6], 'little')
+        data = data[6:6 + length]
+    text = data.decode('latin-1')
+    names = ['-'] * 256
+    import re
+    for code, name in re.findall(r'dup\s+(\d+)\s*/(\S+)\s+put', text):
+        names[int(code)] = name
+    return names
+
+
 def main() -> None:
     tex = read_list('texglyphlist.txt')
     agl = read_list('glyphlist.txt')
@@ -72,6 +100,11 @@ def main() -> None:
         f"export const STANDARD_ENCODING = '{encoding(StandardEncoding)}';",
         f"export const MAC_ROMAN_ENCODING = '{encoding(MacRoman)}';",
         f"export const WIN_ANSI_ENCODING = '{encoding(win_ansi())}';",
+        '',
+        '/** Built-in encodings of the Computer Modern / AMS Type 1 fonts (AMS, SIL Open Font License). */',
+        'export const TEX_ENCODINGS: Readonly<Record<string, string>> = {',
+        *[f"  {family}: '{' '.join(builtin_encoding(AMS_DIR / file))}'," for family, file in TEX_FONTS.items()],
+        '};',
         '',
     ]
     TARGET.write_text('\n'.join(lines), encoding='utf-8')

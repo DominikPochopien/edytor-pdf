@@ -1,6 +1,12 @@
 import type { Matrix } from '../geometry';
 import type { CodespaceRange } from './cmap';
-import { glyphNameToUnicode, glyphNamesFor } from './glyphNames';
+import {
+  glyphNameToUnicode,
+  glyphNamesFor,
+  texCodeToUnicode,
+  texFamily,
+  texLetterOverride,
+} from './glyphNames';
 
 export type PdfFontKind = 'Type1' | 'TrueType' | 'Type3' | 'Type0';
 
@@ -128,20 +134,22 @@ export function verticalMetrics(
 }
 
 /**
- * Unicode text of a code, in this order: ToUnicode, glyph name of the encoding (Adobe Glyph List
- * and TeX names). Null means "no known meaning": the glyph is an atomic token.
+ * Unicode text of a code, in this order: ToUnicode; glyph name of the encoding (Adobe Glyph List
+ * and TeX names); the standard encoding of a TeX font. Null means "no known meaning": the glyph
+ * is an atomic token (kept as it is, never guessed).
  */
 export function unicodeOf(font: PdfFontData, code: number): string | null {
+  const family = texFamily(font.baseFont);
   const mapped = font.toUnicode?.get(code);
-  if (
-    mapped !== undefined &&
-    mapped !== '' &&
-    mapped.replaceAll(NUL, '').replaceAll(REPLACEMENT, '') !== ''
-  ) {
-    return mapped;
+  if (mapped !== undefined && mapped.replaceAll(NUL, '').replaceAll(REPLACEMENT, '') !== '') {
+    return texLetterOverride(family, mapped) ?? mapped;
   }
   const name = font.encoding?.get(code);
-  return name === undefined ? null : glyphNameToUnicode(name);
+  const named = name === undefined ? null : glyphNameToUnicode(name);
+  if (named !== null) {
+    return texLetterOverride(family, named) ?? named;
+  }
+  return family === null ? null : texCodeToUnicode(family, code);
 }
 
 /** Whether the embedded program has a glyph for this code (true when it cannot be checked). */
