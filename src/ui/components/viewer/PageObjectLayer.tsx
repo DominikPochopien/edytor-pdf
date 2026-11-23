@@ -47,6 +47,7 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
   const tool = useEditorStore((s) => s.tool);
   const textDefaults = useEditorStore((s) => s.textDefaults);
   const toolStyles = useEditorStore((s) => s.toolStyles);
+  const editRequest = useEditorStore((s) => s.editRequest);
   const size = useMemo(() => displaySize(page.cropBox, page.rotation), [page]);
   const layerObjects = useMemo(
     () =>
@@ -175,6 +176,18 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
   useEffect(() => {
     layer?.setTool(tool);
   }, [layer, tool]);
+
+  // A replaced line gets the text cursor right away (the layer waits until the box is shown).
+  useEffect(() => {
+    if (
+      layer !== null &&
+      editRequest !== null &&
+      layerObjects.some(({ object }) => object.id === editRequest)
+    ) {
+      layer.startEditing(editRequest);
+      useEditorStore.getState().requestEditing(null);
+    }
+  }, [layer, editRequest, layerObjects]);
 
   useEffect(() => {
     layer?.setTextDefaults(textDefaults.style, textDefaults.width);

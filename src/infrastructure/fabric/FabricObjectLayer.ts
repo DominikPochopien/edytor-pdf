@@ -109,6 +109,9 @@ function isPenEvent(event: TPointerEvent): boolean {
   );
 }
 
+/** Tools in which clicking a text box starts editing it. */
+const TEXT_TOOLS: ReadonlySet<EditorTool> = new Set<EditorTool>(['text', 'edit-text']);
+
 /** Fabric.js implementation of the editing layer over one page. */
 export class FabricObjectLayer implements ObjectLayer {
   private readonly element: HTMLCanvasElement;
@@ -126,6 +129,8 @@ export class FabricObjectLayer implements ObjectLayer {
   private polygon: Polygon | null = null;
   /** A text box being typed with the text tool; it becomes an object when editing ends. */
   private pendingText: Textbox | null = null;
+  /** Text object that should start editing as soon as it is shown (see startEditing). */
+  private editRequest: ObjectId | null = null;
   private textDefaults: { style: TextStyle; width: number } = {
     style: DEFAULT_TEXT_STYLE,
     width: DEFAULT_TEXT_WIDTH,
@@ -213,7 +218,13 @@ export class FabricObjectLayer implements ObjectLayer {
       this.canvas.moveObjectTo(item, index);
     });
     this.applyTool();
+    this.startRequestedEditing();
     this.canvas.requestRenderAll();
+  }
+
+  startEditing(id: ObjectId): void {
+    this.editRequest = id;
+    this.startRequestedEditing();
   }
 
   setSelection(ids: readonly ObjectId[]): void {
@@ -241,7 +252,7 @@ export class FabricObjectLayer implements ObjectLayer {
       this.cancelPolygon();
     }
     this.tool = tool;
-    if (tool !== 'select' && tool !== 'text') {
+    if (!TEXT_TOOLS.has(tool) && tool !== 'select') {
       this.setSelection([]);
     }
     this.applyTool();
@@ -323,13 +334,35 @@ export class FabricObjectLayer implements ObjectLayer {
   private applyTool(): void {
     const selecting = this.tool === 'select';
     for (const item of this.items.values()) {
-      const interactive = selecting || (this.tool === 'text' && item instanceof Textbox);
+      const interactive = selecting || (TEXT_TOOLS.has(this.tool) && item instanceof Textbox);
       item.selectable = interactive;
       item.evented = interactive;
     }
-    const cursor = selecting ? 'default' : this.tool === 'text' ? 'text' : 'crosshair';
+    const cursor =
+      selecting || this.tool === 'edit-text'
+        ? 'default'
+        : this.tool === 'text'
+          ? 'text'
+          : 'crosshair';
     this.canvas.defaultCursor = cursor;
-    this.canvas.hoverCursor = selecting ? 'move' : cursor;
+    this.canvas.hoverCursor = selecting ? 'move' : this.tool === 'edit-text' ? 'text' : cursor;
+  }
+
+  private startRequestedEditing(): void {
+    const item = this.editRequest === null ? undefined : this.items.get(this.editRequest);
+    if (!(item instanceof Textbox)) {
+      return;
+    }
+    this.editRequest = null;
+    this.select(item);
+    item.enterEditing();
+    // The cursor goes to the end of the text.
+    item.selectionStart = item.text.length;
+    item.selectionEnd = item.text.length;
+    // Fabric reads the cursor back from its hidden textarea, so that one must move too.
+    item._updateTextarea();
+    item.hiddenTextarea?.focus();
+    this.canvas.requestRenderAll();
   }
 
   private isEditingText(): boolean {
@@ -481,6 +514,13 @@ export class FabricObjectLayer implements ObjectLayer {
         return;
       case 'eyedropper':
         this.callbacks.onPick(point);
+        return;
+      case 'edit-text':
+        // Lines of the PDF are picked in a layer above; here only replaced lines are edited.
+        if (target instanceof Textbox && !target.isEditing) {
+          this.canvas.setActiveObject(target);
+          target.enterEditing();
+        }
         return;
       case 'text':
         if (target instanceof Textbox && target !== this.pendingText) {

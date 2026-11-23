@@ -41,6 +41,7 @@ function titleKey(object: EditObject): TitleKey {
 }
 
 const TOOLS_WITH_SETTINGS: readonly EditorTool[] = [
+  'edit-text',
   'pen',
   'highlighter',
   'eraser',
@@ -86,7 +87,9 @@ export function PropertiesPanel() {
   const model = useEditorStore((s) => s.snapshot.model);
   const tool = useEditorStore((s) => s.tool);
   const selected = selection[0] === undefined ? undefined : findObject(model, selection[0]);
-  const showToolSettings = selected === undefined && TOOLS_WITH_SETTINGS.includes(tool);
+  // The "edit text" tool keeps its settings visible next to the text being edited.
+  const showToolSettings =
+    TOOLS_WITH_SETTINGS.includes(tool) && (selected === undefined || tool === 'edit-text');
 
   return (
     <aside
@@ -101,8 +104,8 @@ export function PropertiesPanel() {
             ? t('properties.toolSettings')
             : t('properties.title')}
       </h2>
-      {selected !== undefined && <ObjectProperties key={selected.id} object={selected} />}
       {showToolSettings && <ToolSettings tool={tool} />}
+      {selected !== undefined && <ObjectProperties key={selected.id} object={selected} />}
       {selected === undefined && !showToolSettings && (
         <div className="space-y-3 p-4 text-sm text-neutral-600 dark:text-neutral-300">
           <p>{t('properties.empty')}</p>

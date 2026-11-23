@@ -6,3 +6,4 @@ export * from './clipboard';
 export * from './textMetrics';
 export * from './paths';
 export * from './dashes';
+export * from './replacement';

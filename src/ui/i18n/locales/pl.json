@@ -80,7 +80,8 @@
     "toolPolygon": "Wielokąt",
     "drawTools": "Rysowanie",
     "shapeTools": "Kształty",
-    "moreShapes": "Więcej kształtów"
+    "moreShapes": "Więcej kształtów",
+    "toolEditText": "Edytuj tekst z PDF"
   },
   "sidebar": {
     "label": "Panel boczny",
@@ -159,7 +160,8 @@
     "toolArrow": "Strzałka",
     "toolEllipse": "Elipsa",
     "toolPolygon": "Wielokąt",
-    "shiftShapes": "Prosta linia (co 45°), kwadrat, koło – podczas rysowania"
+    "shiftShapes": "Prosta linia (co 45°), kwadrat, koło – podczas rysowania",
+    "toolEditText": "Narzędzie Edytuj tekst z PDF"
   },
   "about": {
     "title": "O programie",
@@ -203,7 +205,7 @@
   "properties": {
     "title": "Właściwości",
     "empty": "Zaznacz obiekt, aby zmienić jego wygląd, położenie lub rozmiar.",
-    "hint": "Wybierz narzędzie na pasku: Tekst (T), Pióro (P), Zakreślacz (H), kształty (R, O, L, A, G) lub Zamalowanie (W). Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
+    "hint": "Wybierz narzędzie na pasku: Edytuj tekst z PDF (X), Tekst (T), Pióro (P), Zakreślacz (H), kształty (R, O, L, A, G) lub Zamalowanie (W). Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
     "shape": "Prostokąt",
     "position": "Położenie (pt)",
     "x": "X",
@@ -269,7 +271,13 @@
     "highlighterHint": "Zakreślacz jest półprzezroczysty i nie zasłania tekstu.",
     "eraserHint": "Przeciągnij po własnych rysunkach, aby je usunąć. Treści z oryginalnego PDF-a gumka nie zmienia.",
     "polygonHint": "Klikaj kolejne wierzchołki. Zakończ dwuklikiem, Enterem lub kliknięciem w pierwszy punkt. Esc anuluje.",
-    "shiftHint": "Z klawiszem Shift: linia pozioma, pionowa lub pod kątem 45°, kwadrat, koło."
+    "shiftHint": "Z klawiszem Shift: linia pozioma, pionowa lub pod kątem 45°, kwadrat, koło.",
+    "editTextHint": "Kliknij linię tekstu dokumentu, aby ją poprawić. Nowy tekst pojawi się w tym samym miejscu, w podobnym foncie, rozmiarze i kolorze.",
+    "editTextScope": "Kliknięcie zaznacza",
+    "scopeLine": "Linię",
+    "scopeParagraph": "Akapit",
+    "editTextNote": "Akapit jest edytowany jako jeden blok tekstu z zawijaniem wierszy. Działa dla tekstu poziomego; skany (obrazy) nie zawierają tekstu do edycji.",
+    "fontsEmbedded": "Z dokumentu PDF"
   },
   "discard": {
     "title": "Masz niezapisane zmiany",
@@ -285,7 +293,7 @@
   "fonts": {
     "fileTitle": "Wczytaj font",
     "invalid": "Tego pliku nie da się użyć jako fontu. Wybierz plik .ttf lub .otf.",
-    "missingPolish": "Font „{{name}}” nie ma liter: {{letters}}. Tekst z tymi literami będzie wyświetlany niepoprawnie.",
+    "missing": "Font „{{name}}” nie ma liter: {{letters}}. Tekst z tymi literami będzie wyświetlany niepoprawnie.",
     "added": "Dodano font „{{name}}”.",
     "systemTitle": "Fonty z komputera",
     "systemDescription": "Przeglądarka zapyta o zgodę na dostęp do fontów zainstalowanych na tym komputerze. Wybrany font zostanie osadzony w zapisanym PDF-ie.",
@@ -296,5 +304,18 @@
     "systemDenied": "Przeglądarka nie dała dostępu do fontów z komputera.",
     "close": "Zamknij",
     "checkLicense": "Pamiętaj, że licencja fontu musi pozwalać na osadzanie go w dokumentach."
+  },
+  "editText": {
+    "target": "Edytuj tekst: „{{text}}”",
+    "hover": "Kliknij, aby edytować ten tekst"
+  },
+  "replacement": {
+    "removed": "Oryginalny tekst zostanie usunięty z pliku przy zapisie, a w jego miejscu pojawi się nowy.",
+    "covered": "Oryginalnego tekstu nie da się usunąć z tego pliku (np. jest częścią grafiki). Zostanie zakryty prostokątem w kolorze tła ({{color}}) — pod spodem nadal będzie w pliku, np. przy kopiowaniu tekstu lub wyszukiwaniu.",
+    "fontEmbedded": "Użyto fontu osadzonego w dokumencie: {{original}}.",
+    "fontMissing": "Font dokumentu ({{original}}) nie ma potrzebnych znaków ({{letters}}) — to częste przy plikach z LaTeX-a. Użyto najbardziej podobnego dostępnego fontu: {{font}}.",
+    "fontUnusable": "Fontu dokumentu ({{original}}) nie da się użyć do nowego tekstu (osadzony jest tylko jego fragment lub zapisano go w formacie nieobsługiwanym przez przeglądarkę). Użyto najbardziej podobnego dostępnego fontu: {{font}}.",
+    "hint": "Wyczyść tekst, aby usunąć linię. Usunięcie obiektu (Delete) przywraca oryginał.",
+    "mixed": "Oryginał łączył kilka fontów, rozmiarów lub indeksów (np. wzór matematyczny). Nowy tekst ma jeden styl — indeksy, potęgi i symbole mogą wymagać poprawki."
   }
 }

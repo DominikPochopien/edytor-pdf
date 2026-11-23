@@ -1,11 +1,16 @@
 import type * as Mupdf from 'mupdf';
 import type { ExportResources } from '../../application/ports';
+import type { Rect } from '../../domain/geometry';
 import type { EditObject } from '../../domain/objects';
+import { REMOVAL_INSET } from '../../domain/objects';
+import { charactersInside } from './textInspection';
 import type { MupdfModule } from './MupdfEngine';
 import { FontCache, paintObject } from './objectPainter';
 
 /** Options for the saved file: drop unused objects, compress streams. */
 export const SAVE_OPTIONS = 'garbage=compact,compress';
+/** Resolution (× 72 dpi) of the check whether removed text disappeared from the page. */
+const CHECK_SCALE = 1.5;
 const XOBJECT_PREFIX = 'EdytorPdf';
 const NEWLINE = 0x0a;
 /** A PDF rectangle is an array of four numbers. */
@@ -61,6 +66,7 @@ export class DocumentExporter {
     try {
       for (const [pageIndex, pageObjects] of this.groupByPage(objects)) {
         if (pageIndex >= 0 && pageIndex < doc.countPages()) {
+          this.removeReplacedText(doc, pageIndex, pageObjects);
           this.embedObjects(doc, pageIndex, pageObjects, fonts, resources);
         }
       }
@@ -74,6 +80,105 @@ export class DocumentExporter {
       fonts.destroy();
       doc.destroy();
     }
+  }
+
+  /**
+   * Checks on a scratch copy whether the text inside `rects` (PDF space) can be deleted from the
+   * page content. It cannot when the visible letters are not text at all, e.g. a scan with an
+   * invisible OCR layer: deleting the text would leave the picture of the old letters.
+   */
+  canRemoveText(source: ExportSource, pageIndex: number, rects: readonly Rect[]): boolean {
+    const doc = this.openCopy(source);
+    try {
+      const page = doc.loadPage(pageIndex);
+      const fitzRects = rects.map((r) => this.toFitz(page, r, 0));
+      if (charactersInside(page, fitzRects) === '') {
+        return false;
+      }
+      const before = this.renderInside(page, fitzRects);
+      this.redactText(page, rects);
+      if (charactersInside(page, fitzRects) !== '') {
+        return false;
+      }
+      // The letters must disappear from the rendered page too.
+      const after = this.renderInside(page, fitzRects);
+      return before.some((value, i) => value !== after[i]);
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /** Gray pixels of the page content (no annotations) inside the rectangles (fitz space). */
+  private renderInside(page: Mupdf.PDFPage, rects: readonly Mupdf.Rect[]): number[] {
+    const { Matrix, ColorSpace } = this.mupdf;
+    const pixmap = page.toPixmap(
+      Matrix.scale(CHECK_SCALE, CHECK_SCALE),
+      ColorSpace.DeviceGray,
+      false,
+      false,
+    );
+    try {
+      const pixels = pixmap.getPixels();
+      const stride = pixmap.getStride();
+      const width = pixmap.getWidth();
+      const height = pixmap.getHeight();
+      const originX = pixmap.getX();
+      const originY = pixmap.getY();
+      const values: number[] = [];
+      for (const [x0, y0, x1, y1] of rects) {
+        const left = Math.max(0, Math.floor(x0 * CHECK_SCALE) - originX);
+        const right = Math.min(width, Math.ceil(x1 * CHECK_SCALE) - originX);
+        const top = Math.max(0, Math.floor(y0 * CHECK_SCALE) - originY);
+        const bottom = Math.min(height, Math.ceil(y1 * CHECK_SCALE) - originY);
+        for (let y = top; y < bottom; y++) {
+          for (let x = left; x < right; x++) {
+            values.push(pixels[y * stride + x] ?? 0);
+          }
+        }
+      }
+      return values;
+    } finally {
+      pixmap.destroy();
+    }
+  }
+
+  /** Deletes the original glyphs of edited text (only the text: no black boxes, no graphics). */
+  private removeReplacedText(
+    doc: Mupdf.PDFDocument,
+    pageIndex: number,
+    objects: readonly EditObject[],
+  ): void {
+    const rects = objects.flatMap((o) =>
+      o.kind === 'text' && o.replaces?.removal === 'remove' ? o.replaces.rects : [],
+    );
+    if (rects.length > 0) {
+      this.redactText(doc.loadPage(pageIndex), rects);
+    }
+  }
+
+  private redactText(page: Mupdf.PDFPage, rects: readonly Rect[]): void {
+    const { PDFPage } = this.mupdf;
+    for (const rect of rects) {
+      // A separate annotation per area, applied at once: other redactions in the file stay as they are.
+      const annotation = page.createAnnotation('Redact');
+      annotation.setRect(this.toFitz(page, rect, REMOVAL_INSET));
+      annotation.applyRedaction(
+        0,
+        PDFPage.REDACT_IMAGE_NONE,
+        PDFPage.REDACT_LINE_ART_NONE,
+        PDFPage.REDACT_TEXT_REMOVE,
+      );
+    }
+  }
+
+  /** A PDF-space rectangle in MuPDF's page space, optionally shrunk vertically. */
+  private toFitz(page: Mupdf.PDFPage, rect: Rect, inset: number): Mupdf.Rect {
+    const [x0, y0, x1, y1] = this.mupdf.Rect.transform(
+      [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+      page.getTransform(),
+    );
+    const shrink = (y1 - y0) * inset;
+    return [x0, y0 + shrink, x1, y1 - shrink];
   }
 
   private openCopy(source: ExportSource): Mupdf.PDFDocument {

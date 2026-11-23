@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TextAlign, TextObject, TextStyle } from '../../../domain/objects';
+import type { TextAlign, TextObject, TextReplacement, TextStyle } from '../../../domain/objects';
 import { useServices } from '../../app/services';
 import { useEditorActions } from '../../hooks/useEditorActions';
 import { NumberField } from '../common/NumberField';
@@ -65,6 +65,65 @@ const ALIGNMENTS: readonly {
   },
 ];
 
+const FONT_NOTES = {
+  embedded: 'replacement.fontEmbedded',
+  'missing-glyphs': 'replacement.fontMissing',
+  unusable: 'replacement.fontUnusable',
+} as const;
+
+/** Tells the user what happens to the original text and which font is used instead of it. */
+function ReplacementNote({
+  replaces,
+  fontName,
+}: {
+  readonly replaces: TextReplacement;
+  readonly fontName: string;
+}) {
+  const { t } = useTranslation();
+  const covered = replaces.removal === 'cover';
+  return (
+    <div className="space-y-2 px-4 pt-3 text-xs" data-testid="replacement-note">
+      <p
+        data-testid="replacement-removal"
+        data-removal={replaces.removal}
+        className={
+          covered
+            ? 'rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100'
+            : 'text-neutral-600 dark:text-neutral-300'
+        }
+      >
+        {covered
+          ? t('replacement.covered', { color: replaces.background })
+          : t('replacement.removed')}
+      </p>
+      <p
+        data-testid="replacement-font"
+        data-font={replaces.font}
+        className={
+          replaces.font === 'embedded'
+            ? 'text-neutral-600 dark:text-neutral-300'
+            : 'rounded-md border border-sky-300 bg-sky-50 p-2 text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100'
+        }
+      >
+        {t(FONT_NOTES[replaces.font], {
+          original: replaces.originalFont,
+          font: fontName,
+          letters: replaces.missing,
+        })}
+      </p>
+      {replaces.mixed && (
+        <p
+          data-testid="replacement-mixed"
+          className="rounded-md border border-sky-300 bg-sky-50 p-2 text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100"
+        >
+          {t('replacement.mixed')}
+        </p>
+      )}
+      <p className="text-neutral-500 dark:text-neutral-400">{t('replacement.hint')}</p>
+    </div>
+  );
+}
+
 export function TextProperties({ text }: { readonly text: TextObject }) {
   const { t } = useTranslation();
   const actions = useEditorActions();
@@ -79,9 +138,13 @@ export function TextProperties({ text }: { readonly text: TextObject }) {
 
   return (
     <>
-      <p className="px-4 pt-3 text-xs text-neutral-600 dark:text-neutral-300">
-        {t('properties.textHint')}
-      </p>
+      {text.replaces === undefined ? (
+        <p className="px-4 pt-3 text-xs text-neutral-600 dark:text-neutral-300">
+          {t('properties.textHint')}
+        </p>
+      ) : (
+        <ReplacementNote replaces={text.replaces} fontName={family?.name ?? style.fontFamily} />
+      )}
       <Section title={t('properties.text')}>
         <FontPicker
           value={style.fontFamily}

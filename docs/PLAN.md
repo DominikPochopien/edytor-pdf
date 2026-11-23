@@ -76,7 +76,14 @@ UI (React) → hooki → use-case (application) → port (interfejs)
    i MuPDF; pióro z wygładzaniem (Chaikin) i grubością zależną od nacisku (obrys jako wielokąt),
    zakreślacz w trybie „multiply”, gumka do własnych rysunków, Shift (45°, kwadrat, koło), linie
    przyciągania (`domain/geometry/snapping.ts`), ustawienia narzędzi w panelu.
-5. Edycja istniejącego tekstu.
+5. **Edycja istniejącego tekstu** – narzędzie „Edytuj tekst z PDF” (X): linie i akapity z MuPDF
+   (`infrastructure/mupdf/textInspection.ts` → `EditableBlock`), kliknięcie tworzy `TextObject`
+   z opisem `replaces` (`application/use-cases/textReplacement.ts`): ta sama linia bazowa, rozmiar,
+   kolor, interlinia i wyrównanie akapitu; przy zapisie oryginał jest usuwany adnotacją Redact
+   (tylko tekst, bez czarnych pól), a gdy się nie da (np. warstwa OCR skanu) – zakrywany
+   prostokątem w kolorze tła; font osadzony jest używany tylko, gdy ma wszystkie potrzebne znaki,
+   w przeciwnym razie `matchFont` dobiera podobny font dołączony; panel właściwości mówi, co się
+   stało.
 6. Adnotacje.
 7. Obrazy.
 8. Operacje na stronach, łączenie i dzielenie.

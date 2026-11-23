@@ -11,12 +11,14 @@ import type {
   FontCheck,
   FontInspector,
   PdfDocumentWriter,
+  PdfTextEditing,
   PdfRenderer,
   PdfTextExtractor,
   SearchOptions,
 } from '../../application/ports';
 import type { DocumentId, PageLink, SearchResult, TextLine } from '../../domain/document';
-import type { EditObject } from '../../domain/objects';
+import type { Rect } from '../../domain/geometry';
+import type { EditableBlock, EditObject } from '../../domain/objects';
 import type { PdfWorkerApi } from './pdf.worker';
 
 /** A broken or hostile file must not block the app forever. */
@@ -47,7 +49,9 @@ export class WorkerPdfEngine
     PdfRenderer,
     PdfTextExtractor,
     PdfDocumentWriter,
-    FontInspector
+    PdfTextEditing,
+    FontInspector,
+    PdfTextEditing
 {
   private worker: Worker;
   private remote: Comlink.Remote<PdfWorkerApi>;
@@ -136,9 +140,25 @@ export class WorkerPdfEngine
     return unwrap(await this.remote.exportDocument(id, objects, resources));
   }
 
-  async inspectFont(bytes: Uint8Array): Promise<FontCheck> {
+  async inspectFont(bytes: Uint8Array, required?: string): Promise<FontCheck> {
     await this.load(this.progressListener);
-    return unwrap(await this.remote.inspectFont(bytes));
+    return unwrap(await this.remote.inspectFont(bytes, required));
+  }
+
+  async getEditableText(id: DocumentId, pageIndex: number): Promise<readonly EditableBlock[]> {
+    return unwrap(await this.remote.getEditableText(id, pageIndex));
+  }
+
+  async canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Promise<boolean> {
+    return unwrap(await this.remote.canRemoveText(id, pageIndex, rects));
+  }
+
+  async getEmbeddedFont(
+    id: DocumentId,
+    pageIndex: number,
+    fontName: string,
+  ): Promise<Uint8Array | null> {
+    return unwrap(await this.remote.getEmbeddedFont(id, pageIndex, fontName));
   }
 
   private async startLoading(): Promise<void> {

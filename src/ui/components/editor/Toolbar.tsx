@@ -21,6 +21,7 @@ import {
   Search,
   Square,
   SquareDashed,
+  TextCursorInput,
   Type,
   Undo2,
   X,
@@ -211,6 +212,7 @@ const TOOLS: readonly {
   readonly label:
     | 'toolSelect'
     | 'toolText'
+    | 'toolEditText'
     | 'toolPen'
     | 'toolHighlighter'
     | 'toolEraser'
@@ -224,6 +226,7 @@ const TOOLS: readonly {
   readonly groupEnd?: boolean;
 }[] = [
   { tool: 'select', key: 'V', label: 'toolSelect', icon: MousePointer2 },
+  { tool: 'edit-text', key: 'X', label: 'toolEditText', icon: TextCursorInput },
   { tool: 'text', key: 'T', label: 'toolText', icon: Type, groupEnd: true },
   { tool: 'pen', key: 'P', label: 'toolPen', icon: PenLine },
   { tool: 'highlighter', key: 'H', label: 'toolHighlighter', icon: Highlighter },

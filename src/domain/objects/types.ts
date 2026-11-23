@@ -1,5 +1,5 @@
-import type { FontFamilyId } from '../fonts';
-import type { Point } from '../geometry';
+import type { FontFamilyId, FontMatch } from '../fonts';
+import type { Point, Rect } from '../geometry';
 
 export type ObjectId = string;
 
@@ -92,6 +92,35 @@ export interface TextStyle {
   readonly lineHeight: number;
 }
 
+/** How the new text replaces text that was already in the PDF. */
+export interface TextReplacement {
+  /** Areas of the original text, in PDF space. */
+  readonly rects: readonly Rect[];
+  readonly originalText: string;
+  /** Name of the original font (without the subset prefix "ABCDEF+"). */
+  readonly originalFont: string;
+  /**
+   * "remove": the original glyphs are deleted from the page content when saving.
+   * "cover": they cannot be deleted and are hidden under a rectangle of `background` colour.
+   */
+  readonly removal: 'remove' | 'cover';
+  /** Page colour behind the original text (used for the cover and on screen). */
+  readonly background: HexColor;
+  /**
+   * "embedded": the PDF's own font is used; "missing-glyphs": it lacks needed letters (e.g. Polish),
+   * so a similar bundled font is used; "unusable": it cannot be used for new text at all.
+   */
+  readonly font: 'embedded' | 'missing-glyphs' | 'unusable';
+  /** Characters that made the PDF's font unusable here (shown to the user). */
+  readonly missing: string;
+  /** Characters the embedded font has (only for "embedded"); others switch to `substitute`. */
+  readonly embeddedCharacters?: string;
+  /** Bundled font most similar to the original one. */
+  readonly substitute: FontMatch;
+  /** The original mixed fonts, sizes or baselines (e.g. formulas); the new text has one style. */
+  readonly mixed: boolean;
+}
+
 /**
  * A text box. `frame.width` is the wrapping width; `frame.height` follows from the text
  * (it is recalculated whenever the text, width or style changes).
@@ -100,6 +129,8 @@ export interface TextObject extends EditObjectBase {
   readonly kind: 'text';
   readonly text: string;
   readonly style: TextStyle;
+  /** Set when the box replaces text of the original document (editing existing text). */
+  readonly replaces?: TextReplacement;
 }
 
 /** A filled rectangle that covers content. It does not remove anything from the file. */

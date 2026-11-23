@@ -10,6 +10,7 @@ const SHORTCUTS = [
   ['Ctrl+Z', 'shortcuts.undo'],
   ['Ctrl+Y / Ctrl+Shift+Z', 'shortcuts.redo'],
   ['V', 'shortcuts.toolSelect'],
+  ['X', 'shortcuts.toolEditText'],
   ['T', 'shortcuts.toolText'],
   ['P', 'shortcuts.toolPen'],
   ['H', 'shortcuts.toolHighlighter'],

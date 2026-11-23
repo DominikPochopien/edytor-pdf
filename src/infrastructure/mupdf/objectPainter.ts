@@ -1,8 +1,11 @@
 import type * as Mupdf from 'mupdf';
 import type { ExportResources, TextExportInfo } from '../../application/ports';
-import type { EditObject, Paint, PathCommand, TextObject } from '../../domain/objects';
+import type { Rect } from '../../domain/geometry';
+import type { EditObject, HexColor, Paint, PathCommand, TextObject } from '../../domain/objects';
 import {
   applyDashes,
+  COVER_PADDING,
+  padRect,
   baselineOffset,
   flattenPath,
   hexToRgb,
@@ -211,6 +214,25 @@ function paintText(
   }
 }
 
+/** Rectangles in the background colour over original text that could not be deleted. */
+function paintCovers(
+  { mupdf, device }: PaintContext,
+  rects: readonly Rect[],
+  background: HexColor,
+  pdfToDevice: Mupdf.Matrix,
+): void {
+  const path = new mupdf.Path();
+  try {
+    for (const rect of rects) {
+      const padded = padRect(rect, COVER_PADDING);
+      path.rect(padded.x, padded.y, padded.x + padded.width, padded.y + padded.height);
+    }
+    device.fillPath(path, false, pdfToDevice, mupdf.ColorSpace.DeviceRGB, hexToRgb(background), 1);
+  } finally {
+    path.destroy();
+  }
+}
+
 /** Draws one object onto a MuPDF device. `pdfToDevice` maps PDF space to the device space. */
 export function paintObject(
   context: PaintContext,
@@ -230,6 +252,9 @@ export function paintObject(
       const info = context.resources.texts[object.id];
       if (info === undefined) {
         throw new Error(`Missing layout for text ${object.id}`);
+      }
+      if (object.replaces?.removal === 'cover') {
+        paintCovers(context, object.replaces.rects, object.replaces.background, pdfToDevice);
       }
       paintText(context, object, ctm, info);
       break;

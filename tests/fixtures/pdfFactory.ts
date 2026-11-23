@@ -22,6 +22,8 @@ interface TextRun {
   readonly x: number;
   readonly y: number;
   readonly size?: number;
+  /** Invisible text (render mode 3), like the OCR layer of a scan. */
+  readonly invisible?: boolean;
 }
 
 /** Builds a document whose pages contain the given text runs (PDF coordinates, Y up). */
@@ -36,9 +38,11 @@ class PdfBuilder {
       mediaBox?: [number, number, number, number];
       rotate?: mupdf.Rotate;
       cropBox?: number[];
+      /** Content drawn before the text (e.g. a picture of letters). */
+      before?: string;
     } = {},
   ): this {
-    const content = runs.map((run) => this.textOperator(run)).join('\n');
+    const content = [options.before ?? '', ...runs.map((run) => this.textOperator(run))].join('\n');
     const resources = this.doc.addObject({ Font: { F1: this.fontRef } });
     const page = this.doc.addPage(options.mediaBox ?? A4, options.rotate ?? 0, resources, content);
     if (options.cropBox !== undefined) {
@@ -48,8 +52,10 @@ class PdfBuilder {
     return this;
   }
 
-  save(options = 'compress'): Uint8Array {
-    this.doc.subsetFonts();
+  save(options = 'compress', subset = true): Uint8Array {
+    if (subset) {
+      this.doc.subsetFonts();
+    }
     return this.doc.saveToBuffer(options).asUint8Array().slice();
   }
 
@@ -61,7 +67,8 @@ class PdfBuilder {
         .toString(16)
         .padStart(4, '0');
     }
-    return `BT /F1 ${run.size ?? 14} Tf 1 0 0 1 ${run.x} ${run.y} Tm <${hex}> Tj ET`;
+    const mode = run.invisible === true ? '3 Tr ' : '';
+    return `BT ${mode}/F1 ${run.size ?? 14} Tf 1 0 0 1 ${run.x} ${run.y} Tm <${hex}> Tj ET`;
   }
 }
 
@@ -73,6 +80,44 @@ export function polishPdf(): Uint8Array {
       { text: 'Druga linia: gęślą jaźń raz jeszcze', x: 72, y: 700 },
     ])
     .addPage([{ text: 'Strona druga – źdźbło', x: 72, y: 780 }])
+    .save();
+}
+
+/** Like polishPdf, but the whole font file is embedded (not a subset). */
+export function fullFontPdf(): Uint8Array {
+  return new PdfBuilder()
+    .addPage([
+      { text: 'Pełny font w pliku', x: 72, y: 780, size: 20 },
+      { text: POLISH_SENTENCE, x: 72, y: 740 },
+    ])
+    .save('compress', false);
+}
+
+/** A paragraph of three lines followed by a separate line far below. */
+export const PARAGRAPH_LINES = [
+  'Pierwsza linia akapitu, która ma',
+  'kilka wierszy wyrównanych do lewej',
+  'i kończy się tutaj.',
+] as const;
+
+export function paragraphPdf(): Uint8Array {
+  return new PdfBuilder()
+    .addPage([
+      ...PARAGRAPH_LINES.map((text, i) => ({ text, x: 72, y: 700 - i * 18, size: 12 })),
+      { text: 'Osobna linia pod akapitem', x: 72, y: 500, size: 12 },
+    ])
+    .save();
+}
+
+/** A "scan": letters drawn as graphics with an invisible OCR text layer over them. */
+export const OCR_TEXT = 'Tekst ze skanu';
+
+export function ocrPdf(): Uint8Array {
+  return new PdfBuilder()
+    .addPage([{ text: OCR_TEXT, x: 72, y: 700, size: 14, invisible: true }], {
+      // Dark bars where the letters of the scan are.
+      before: '0.1 g 72 698 90 10 re f',
+    })
     .save();
 }
 

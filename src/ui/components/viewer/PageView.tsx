@@ -1,10 +1,14 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PageSlot } from '../../../application/viewer';
 import type { DocumentId, PageInfo, SearchHit } from '../../../domain/document';
+import { displaySize } from '../../../domain/geometry';
 import { usePageBitmap } from '../../hooks/usePageBitmap';
+import { useEditorStore } from '../../store/editorStore';
+import { EditableTextLayer } from './EditableTextLayer';
 import { LinkLayer } from './LinkLayer';
 import { PageObjectLayer } from './PageObjectLayer';
+import { ReplacementCovers } from './ReplacementCovers';
 import { TextLayer } from './TextLayer';
 
 interface PageViewProps {
@@ -27,6 +31,8 @@ export function PageView(props: PageViewProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const state = usePageBitmap(documentId, pageIndex, renderScale, priority);
+  const editingText = useEditorStore((s) => s.tool === 'edit-text');
+  const displayWidth = useMemo(() => displaySize(page.cropBox, page.rotation).width, [page]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -62,6 +68,7 @@ export function PageView(props: PageViewProps) {
           {t('page.renderError')}
         </p>
       )}
+      <ReplacementCovers page={page} zoom={zoom} />
       <TextLayer documentId={documentId} pageIndex={pageIndex} zoom={zoom} />
       {hits.map(({ hit, active }) =>
         hit.rects.map((rect) => (
@@ -80,6 +87,9 @@ export function PageView(props: PageViewProps) {
       )}
       <LinkLayer documentId={documentId} pageIndex={pageIndex} zoom={zoom} />
       <PageObjectLayer page={page} zoom={zoom} />
+      {editingText && (
+        <EditableTextLayer documentId={documentId} page={page} zoom={zoom} width={displayWidth} />
+      )}
     </div>
   );
 }

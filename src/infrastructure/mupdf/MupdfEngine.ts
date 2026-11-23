@@ -14,8 +14,10 @@ import type {
 import type { Rect } from '../../domain/geometry';
 import { normalizeRotation } from '../../domain/geometry';
 import type { ExportResources, FontCheck } from '../../application/ports';
-import type { EditObject } from '../../domain/objects';
+import type { EditableBlock, EditObject } from '../../domain/objects';
+import type { ExportSource } from './documentExporter';
 import { DocumentExporter } from './documentExporter';
+import { editableBlocks, embeddedFontFile } from './textInspection';
 import { classifyEngineError, looksLikePdf } from './engineErrors';
 
 export type MupdfModule = typeof Mupdf;
@@ -173,28 +175,45 @@ export class MupdfEngine {
       if (entry === undefined) {
         return fail('document-closed', id);
       }
-      const source =
-        entry.password === undefined
-          ? { bytes: entry.bytes }
-          : { bytes: entry.bytes, password: entry.password };
-      return ok(this.exporter.export(source, objects, resources));
+      return ok(this.exporter.export(this.sourceOf(entry), objects, resources));
     });
   }
 
-  /** Checks that a font file can be used and which Polish letters it lacks. */
-  inspectFont(bytes: Uint8Array): Result<FontCheck> {
+  /** Lines and paragraphs of text that the user can edit (display space). */
+  getEditableText(id: DocumentId, pageIndex: number): Result<EditableBlock[]> {
+    return this.withPage(id, pageIndex, (page) => ok(editableBlocks(page)));
+  }
+
+  /** Whether the text in `rects` (PDF space) can be deleted from the page when saving. */
+  canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Result<boolean> {
+    return this.guard(() => {
+      const entry = this.documents.get(id);
+      if (entry === undefined) {
+        return fail('document-closed', id);
+      }
+      return ok(this.exporter.canRemoveText(this.sourceOf(entry), pageIndex, rects));
+    });
+  }
+
+  /** The font file the PDF embeds for `fontName`, when it is TrueType/OpenType (else null). */
+  getEmbeddedFont(id: DocumentId, pageIndex: number, fontName: string): Result<Uint8Array | null> {
+    return this.withPage(id, pageIndex, (page) => ok(embeddedFontFile(page, fontName)));
+  }
+
+  /** Checks that a font file can be used and which of the `required` characters it lacks. */
+  inspectFont(bytes: Uint8Array, required: string = POLISH_LETTERS): Result<FontCheck> {
     return this.guard(() => {
       let font: Mupdf.Font;
       try {
         font = new this.mupdf.Font('inspected', bytes);
       } catch {
-        return ok<FontCheck>({ valid: false, missingPolish: '' });
+        return ok<FontCheck>({ valid: false, missing: '' });
       }
-      const missing = Array.from(POLISH_LETTERS).filter(
+      const missing = Array.from(required).filter(
         (c) => font.encodeCharacter(c.codePointAt(0) ?? 0) === 0,
       );
       font.destroy();
-      return ok<FontCheck>({ valid: true, missingPolish: missing.join('') });
+      return ok<FontCheck>({ valid: true, missing: missing.join('') });
     });
   }
 
@@ -351,6 +370,12 @@ export class MupdfEngine {
       }
       return ok(links);
     });
+  }
+
+  private sourceOf(entry: OpenDocument): ExportSource {
+    return entry.password === undefined
+      ? { bytes: entry.bytes }
+      : { bytes: entry.bytes, password: entry.password };
   }
 
   private readPageInfos(pdf: Mupdf.PDFDocument, pageCount: number): PageInfo[] {

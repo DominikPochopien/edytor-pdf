@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DocumentId, PageLink, TextLine } from '../../domain/document';
+import type { EditableBlock } from '../../domain/objects';
 import { logDev } from '../app/devLog';
 import { useServices } from '../app/services';
 
@@ -49,4 +50,39 @@ export function usePageLinks(documentId: DocumentId, pageIndex: number): readonl
     };
   }, [text, documentId, pageIndex]);
   return links;
+}
+
+const EMPTY_BLOCKS: readonly EditableBlock[] = [];
+
+/** Paragraphs of the PDF's own text that the "edit text" tool can replace (only when enabled). */
+export function useEditableText(
+  documentId: DocumentId,
+  pageIndex: number,
+  enabled: boolean,
+): readonly EditableBlock[] | null {
+  const { textEditing } = useServices();
+  const [blocks, setBlocks] = useState<readonly EditableBlock[] | null>(null);
+  useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
+    let active = true;
+    textEditing.getEditableText(documentId, pageIndex).then(
+      (result) => {
+        if (active) {
+          setBlocks(result);
+        }
+      },
+      (error: unknown) => {
+        logDev('Cannot read editable text', error);
+        if (active) {
+          setBlocks(EMPTY_BLOCKS);
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [textEditing, documentId, pageIndex, enabled]);
+  return enabled ? blocks : null;
 }

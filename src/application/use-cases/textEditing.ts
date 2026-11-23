@@ -31,7 +31,10 @@ export const DEFAULT_TEXT_STYLE: TextStyle = {
 export const DEFAULT_TEXT_WIDTH = 220;
 
 /** The font file a text box needs (bold/italic fall back to regular when the family lacks them). */
-export function textFontKey(style: TextStyle, fonts: Pick<FontProvider, 'family'>): FontKey {
+export function textFontKey(
+  style: Pick<TextStyle, 'fontFamily' | 'bold' | 'italic'>,
+  fonts: Pick<FontProvider, 'family'>,
+): FontKey {
   const family = fonts.family(style.fontFamily);
   const styleKey =
     family === undefined ? 'regular' : availableStyle(family, style.bold, style.italic);
@@ -73,7 +76,8 @@ export function editText(
   if (object?.kind !== 'text' || page === undefined) {
     return null;
   }
-  if (text.trim() === '') {
+  // An emptied replacement stays: it keeps the original text removed (the line is deleted).
+  if (text.trim() === '' && object.replaces === undefined) {
     return new RemoveObjectsCommand(model, [id]);
   }
   if (text === object.text) {

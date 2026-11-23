@@ -5,3 +5,4 @@ export * from './PdfDocumentWriter';
 export * from './ObjectLayer';
 export * from './Fonts';
 export * from './TextLayout';
+export * from './TextEditing';

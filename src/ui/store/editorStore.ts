@@ -29,6 +29,10 @@ interface EditorState {
   readonly textDefaults: { readonly style: TextStyle; readonly width: number };
   /** The whiteout whose colour the eyedropper is picking. */
   readonly pickTarget: ObjectId | null;
+  /** What a click with the "edit text" tool picks: one line or the whole paragraph. */
+  readonly editTextScope: EditTextScope;
+  /** A text object that should get the text cursor as soon as it is shown. */
+  readonly editRequest: ObjectId | null;
   /** Styles of new drawings and shapes (the last used ones). */
   readonly toolStyles: {
     readonly pen: InkToolStyle;
@@ -36,6 +40,8 @@ interface EditorState {
     readonly shape: ShapeToolStyle;
   };
 }
+
+export type EditTextScope = 'line' | 'paragraph';
 
 export type ToolStyleKey = keyof EditorState['toolStyles'];
 
@@ -52,6 +58,8 @@ interface EditorActions {
   resetEditor: () => void;
   setTextDefaults: (style: Partial<TextStyle>) => void;
   startPicking: (target: ObjectId) => void;
+  setEditTextScope: (scope: EditTextScope) => void;
+  requestEditing: (id: ObjectId | null) => void;
   setToolStyle: <K extends ToolStyleKey>(
     key: K,
     style: Partial<EditorState['toolStyles'][K]>,
@@ -77,6 +85,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
   discardPrompt: null,
   textDefaults: { style: DEFAULT_TEXT_STYLE, width: DEFAULT_TEXT_WIDTH },
   pickTarget: null,
+  editTextScope: 'line',
+  editRequest: null,
   toolStyles: {
     pen: DEFAULT_PEN_STYLE,
     highlighter: DEFAULT_HIGHLIGHTER_STYLE,
@@ -98,7 +108,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     }
   },
   setTool: (tool) => {
-    const keepsSelection = tool === 'select' || tool === 'eyedropper' || tool === 'text';
+    const keepsSelection =
+      tool === 'select' || tool === 'eyedropper' || tool === 'text' || tool === 'edit-text';
     set({
       tool,
       selection: keepsSelection ? get().selection : [],
@@ -112,6 +123,12 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
   setToolStyle: (key, style) => {
     const { toolStyles } = get();
     set({ toolStyles: { ...toolStyles, [key]: { ...toolStyles[key], ...style } } });
+  },
+  setEditTextScope: (editTextScope) => {
+    set({ editTextScope });
+  },
+  requestEditing: (editRequest) => {
+    set({ editRequest });
   },
   startPicking: (target) => {
     set({ tool: 'eyedropper', pickTarget: target });
@@ -134,6 +151,13 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     set({ discardPrompt: null });
   },
   resetEditor: () => {
-    set({ selection: [], tool: 'select', saving: false, saveNotice: null, pickTarget: null });
+    set({
+      selection: [],
+      tool: 'select',
+      saving: false,
+      saveNotice: null,
+      pickTarget: null,
+      editRequest: null,
+    });
   },
 }));

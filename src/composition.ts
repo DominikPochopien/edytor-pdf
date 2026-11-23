@@ -49,6 +49,7 @@ export function createServices(support: BrowserSupport, pickerDescription: strin
     loadTextLayout: () => (textLayout ??= loadFabric().then((m) => new m.FabricTextLayout(fonts))),
     fonts,
     fontInspector: engine,
+    textEditing: engine,
     localFonts: new BrowserLocalFonts(),
     newId: () => crypto.randomUUID(),
     recentFiles,

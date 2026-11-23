@@ -19,7 +19,8 @@ export function fontKey(family: FontFamilyId, style: FontStyleKey): FontKey {
   return `${family}:${style}`;
 }
 
-export type FontCategory = 'sans-serif' | 'serif' | 'custom' | 'system';
+/** 'embedded': a font taken from the edited PDF itself. */
+export type FontCategory = 'sans-serif' | 'serif' | 'custom' | 'system' | 'embedded';
 
 export interface FontFamilyInfo {
   readonly id: FontFamilyId;

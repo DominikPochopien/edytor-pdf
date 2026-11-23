@@ -25,20 +25,21 @@ export interface FontProvider {
   addFamily(
     name: string,
     faces: readonly FontFace[],
-    category: Extract<FontCategory, 'custom' | 'system'>,
+    category: Extract<FontCategory, 'custom' | 'system' | 'embedded'>,
   ): Promise<FontFamilyInfo>;
   subscribe(listener: () => void): () => void;
 }
 
 export interface FontCheck {
   readonly valid: boolean;
-  /** Polish letters that the font does not contain (empty when all are there). */
-  readonly missingPolish: string;
+  /** Required characters the font does not contain (empty when all are there). */
+  readonly missing: string;
 }
 
 /** Checks a font file with the PDF engine before it is used. */
 export interface FontInspector {
-  inspectFont(bytes: Uint8Array): Promise<FontCheck>;
+  /** `required` defaults to the Polish letters. */
+  inspectFont(bytes: Uint8Array, required?: string): Promise<FontCheck>;
 }
 
 export interface LocalFontFamily {

@@ -147,6 +147,7 @@ export function useKeyboardShortcuts(): void {
       }
       const toolKeys: Record<string, EditorTool> = {
         t: 'text',
+        x: 'edit-text',
         p: 'pen',
         h: 'highlighter',
         e: 'eraser',

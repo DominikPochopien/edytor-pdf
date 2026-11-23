@@ -8,7 +8,7 @@ const FONT_FILE_EXTENSION = /\.(ttf|otf)$/i;
 export interface FontAdded {
   readonly family: FontFamilyInfo;
   /** Polish letters the font does not have (empty when it is complete). */
-  readonly missingPolish: string;
+  readonly missing: string;
 }
 
 /** All font families, updated when the user adds one. */
@@ -47,7 +47,7 @@ export function useFontActions(): FontActions {
       }
       const name = file.name.replace(FONT_FILE_EXTENSION, '');
       const family = await fonts.addFamily(name, [{ style: 'regular', bytes }], 'custom');
-      return { family, missingPolish: check.missingPolish };
+      return { family, missing: check.missing };
     },
     [fonts, fontInspector],
   );
@@ -64,7 +64,7 @@ export function useFontActions(): FontActions {
         throw new AppError('font-invalid', name);
       }
       const family = await fonts.addFamily(name, faces, 'system');
-      return { family, missingPolish: check.missingPolish };
+      return { family, missing: check.missing };
     },
     [fonts, fontInspector, localFonts],
   );

@@ -11,7 +11,7 @@ import { Modal } from '../common/Modal';
 interface SystemFontsDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
-  readonly onAdded: (family: FontFamilyInfo, missingPolish: string) => void;
+  readonly onAdded: (family: FontFamilyInfo, missing: string) => void;
 }
 
 type ListState =
@@ -96,8 +96,8 @@ export function SystemFontsDialog({ open, onClose, onAdded }: SystemFontsDialogP
                 className={buttonStyles.secondary}
                 onClick={() => {
                   addSystemFamily(family.name).then(
-                    ({ family: added, missingPolish }) => {
-                      onAdded(added, missingPolish);
+                    ({ family: added, missing }) => {
+                      onAdded(added, missing);
                       onClose();
                     },
                     (error: unknown) => {

@@ -6,7 +6,9 @@ import type { Point } from '../../domain/geometry';
 export type DrawingTool = 'rectangle' | 'ellipse' | 'whiteout';
 /** Tools that draw by points: two for lines, several for polygons, many for freehand. */
 export type PathTool = 'line' | 'arrow' | 'polygon' | 'pen' | 'highlighter';
-export type EditorTool = 'select' | 'text' | 'eyedropper' | 'eraser' | DrawingTool | PathTool;
+/** 'edit-text': click a line or paragraph of the PDF to replace it with editable text. */
+export type EditorTool =
+  'select' | 'text' | 'edit-text' | 'eyedropper' | 'eraser' | DrawingTool | PathTool;
 
 /** Styles used for the live preview while drawing. */
 export interface ToolStyles {
@@ -64,6 +66,8 @@ export interface ObjectLayer {
   setSize(width: number, height: number, zoom: number): void;
   setObjects(objects: readonly LayerObject[]): void;
   setSelection(ids: readonly ObjectId[]): void;
+  /** Selects a text object and puts the cursor in it (as soon as the object is shown). */
+  startEditing(id: ObjectId): void;
   setTool(tool: EditorTool): void;
   /** Style and width of text boxes created with the text tool. */
   setTextDefaults(style: TextStyle, width: number): void;

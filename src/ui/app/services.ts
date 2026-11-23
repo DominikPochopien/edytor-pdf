@@ -9,6 +9,7 @@ import type {
   ObjectLayerFactory,
   PdfDocumentWriter,
   PdfEngineLoader,
+  PdfTextEditing,
   PdfTextExtractor,
   RecentFilesStore,
   TextLayoutEngine,
@@ -33,6 +34,8 @@ export interface AppServices {
   readonly loadTextLayout: () => Promise<TextLayoutEngine>;
   readonly fonts: FontProvider;
   readonly fontInspector: FontInspector;
+  /** Reading and replacing text that is already in the PDF. */
+  readonly textEditing: PdfTextEditing;
   readonly localFonts: LocalFontSource;
   readonly newId: IdGenerator;
   readonly recentFiles: RecentFilesStore;

@@ -93,7 +93,7 @@ export class BrowserFontProvider implements FontProvider {
   async addFamily(
     name: string,
     faces: readonly FontFile[],
-    category: Extract<FontCategory, 'custom' | 'system'>,
+    category: Extract<FontCategory, 'custom' | 'system' | 'embedded'>,
   ): Promise<FontFamilyInfo> {
     const id = `${category}-${++this.customCount}`;
     for (const face of faces) {
@@ -101,7 +101,17 @@ export class BrowserFontProvider implements FontProvider {
     }
     const info: FontFamilyInfo = { id, name, category, styles: faces.map((f) => f.style) };
     this.infos.set(id, info);
-    await this.ensureLoaded(info.styles.map((style) => fontKey(id, style)));
+    const keys = info.styles.map((style) => fontKey(id, style));
+    try {
+      await this.ensureLoaded(keys);
+    } catch (error) {
+      // The browser refused the file: forget the family, so it is never offered.
+      this.infos.delete(id);
+      for (const key of keys) {
+        this.sources.delete(key);
+      }
+      throw error;
+    }
     this.notify();
     return info;
   }

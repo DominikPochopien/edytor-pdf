@@ -5,7 +5,8 @@ import type { Result } from '../../application/errors';
 import { fail, ok } from '../../application/errors';
 import type { DocumentId, PageLink, SearchResult, TextLine } from '../../domain/document';
 import type { ExportResources, FontCheck } from '../../application/ports';
-import type { EditObject } from '../../domain/objects';
+import type { Rect } from '../../domain/geometry';
+import type { EditableBlock, EditObject } from '../../domain/objects';
 import { fetchWithProgress } from './fetchWithProgress';
 import type { EngineOpenResult } from './MupdfEngine';
 import { MupdfEngine } from './MupdfEngine';
@@ -74,8 +75,20 @@ const api = {
     return withEngine((e) => e.search(id, query, maxHits));
   },
 
-  inspectFont(bytes: Uint8Array): Result<FontCheck> {
-    return withEngine((e) => e.inspectFont(bytes));
+  inspectFont(bytes: Uint8Array, required?: string): Result<FontCheck> {
+    return withEngine((e) => e.inspectFont(bytes, required));
+  },
+
+  getEditableText(id: DocumentId, pageIndex: number): Result<EditableBlock[]> {
+    return withEngine((e) => e.getEditableText(id, pageIndex));
+  },
+
+  canRemoveText(id: DocumentId, pageIndex: number, rects: readonly Rect[]): Result<boolean> {
+    return withEngine((e) => e.canRemoveText(id, pageIndex, rects));
+  },
+
+  getEmbeddedFont(id: DocumentId, pageIndex: number, fontName: string): Result<Uint8Array | null> {
+    return withEngine((e) => e.getEmbeddedFont(id, pageIndex, fontName));
   },
 
   getLinks(id: DocumentId, pageIndex: number): Result<PageLink[]> {

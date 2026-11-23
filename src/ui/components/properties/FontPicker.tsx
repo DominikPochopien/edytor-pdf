@@ -26,12 +26,11 @@ export function FontPicker({ value, onChange }: FontPickerProps) {
   const [systemOpen, setSystemOpen] = useState(false);
   const bundled = families.filter((f) => f.category === 'serif' || f.category === 'sans-serif');
   const own = families.filter((f) => f.category === 'custom' || f.category === 'system');
+  const embedded = families.filter((f) => f.category === 'embedded');
 
-  const report = (name: string, missingPolish: string): void => {
+  const report = (name: string, missing: string): void => {
     setMessage(
-      missingPolish === ''
-        ? t('fonts.added', { name })
-        : t('fonts.missingPolish', { name, letters: missingPolish }),
+      missing === '' ? t('fonts.added', { name }) : t('fonts.missing', { name, letters: missing }),
     );
   };
 
@@ -56,6 +55,15 @@ export function FontPicker({ value, onChange }: FontPickerProps) {
             </option>
           ))}
         </optgroup>
+        {embedded.length > 0 && (
+          <optgroup label={t('properties.fontsEmbedded')}>
+            {embedded.map((family) => (
+              <option key={family.id} value={family.id}>
+                {family.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
         {own.length > 0 && (
           <optgroup label={t('properties.fontsCustom')}>
             {own.map((family) => (
@@ -103,9 +111,9 @@ export function FontPicker({ value, onChange }: FontPickerProps) {
             return;
           }
           addFromFile(file).then(
-            ({ family, missingPolish }) => {
+            ({ family, missing }) => {
               onChange(family.id);
-              report(family.name, missingPolish);
+              report(family.name, missing);
             },
             (error: unknown) => {
               logDev('Cannot add font', error);
@@ -131,9 +139,9 @@ export function FontPicker({ value, onChange }: FontPickerProps) {
         onClose={() => {
           setSystemOpen(false);
         }}
-        onAdded={(family, missingPolish) => {
+        onAdded={(family, missing) => {
           onChange(family.id);
-          report(family.name, missingPolish);
+          report(family.name, missing);
         }}
       />
     </div>
