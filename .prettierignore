@@ -8,3 +8,4 @@ samples
 scripts/spike
 docs/SPEC.md
 package-lock.json
+src/domain/pdf-text/glyphTables.generated.ts
