@@ -2,8 +2,22 @@ import type { FontFamilyId, FontFamilyInfo } from '../../domain/fonts';
 import type { DisplayFrame, EditObject, ObjectId, TextStyle } from '../../domain/objects';
 import type { Point } from '../../domain/geometry';
 
-export type DrawingTool = 'rectangle' | 'whiteout';
-export type EditorTool = 'select' | 'text' | 'eyedropper' | DrawingTool;
+/** Tools that draw a box (drag from corner to corner). */
+export type DrawingTool = 'rectangle' | 'ellipse' | 'whiteout';
+/** Tools that draw by points: two for lines, several for polygons, many for freehand. */
+export type PathTool = 'line' | 'arrow' | 'polygon' | 'pen' | 'highlighter';
+export type EditorTool = 'select' | 'text' | 'eyedropper' | 'eraser' | DrawingTool | PathTool;
+
+/** Styles used for the live preview while drawing. */
+export interface ToolStyles {
+  readonly pen: { readonly color: string; readonly width: number; readonly opacity: number };
+  readonly highlighter: {
+    readonly color: string;
+    readonly width: number;
+    readonly opacity: number;
+  };
+  readonly shape: { readonly stroke: string | null; readonly strokeWidth: number };
+}
 
 /** An object prepared for the editing layer: its frame is already in display space. */
 export interface LayerObject {
@@ -18,6 +32,14 @@ export interface ObjectLayerCallbacks {
   readonly onTransform: (id: ObjectId, display: DisplayFrame, kind: 'move' | 'transform') => void;
   /** The user drew a new rectangle-like object. Frame in display space. */
   readonly onDraw: (tool: DrawingTool, display: DisplayFrame) => void;
+  /** The user drew points (display space); `pressures` only for a pen tablet. */
+  readonly onPath: (
+    tool: PathTool,
+    points: readonly Point[],
+    pressures: readonly number[] | null,
+  ) => void;
+  /** The eraser touched these drawings. */
+  readonly onErase: (ids: readonly ObjectId[]) => void;
   /** The user typed a new text box with the text tool (not called when nothing was typed). */
   readonly onTextCreated: (display: DisplayFrame, text: string) => void;
   /** The user finished editing an existing text box. */
@@ -45,6 +67,7 @@ export interface ObjectLayer {
   setTool(tool: EditorTool): void;
   /** Style and width of text boxes created with the text tool. */
   setTextDefaults(style: TextStyle, width: number): void;
+  setToolStyles(styles: ToolStyles): void;
   /** True when the pointer (client coordinates) is over an object or a selection handle. */
   hitTest(clientX: number, clientY: number): boolean;
   dispose(): void;

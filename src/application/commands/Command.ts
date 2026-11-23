@@ -10,7 +10,9 @@ export type CommandLabel =
   | 'reorder'
   | 'paste'
   | 'duplicate'
-  | 'edit-text';
+  | 'edit-text'
+  | 'draw'
+  | 'erase';
 
 /** One undoable change of the edit model. Commands are immutable and never touch the UI. */
 export interface Command {

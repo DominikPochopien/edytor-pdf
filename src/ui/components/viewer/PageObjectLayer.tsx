@@ -46,6 +46,7 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
   const selection = useEditorStore((s) => s.selection);
   const tool = useEditorStore((s) => s.tool);
   const textDefaults = useEditorStore((s) => s.textDefaults);
+  const toolStyles = useEditorStore((s) => s.toolStyles);
   const size = useMemo(() => displaySize(page.cropBox, page.rotation), [page]);
   const layerObjects = useMemo(
     () =>
@@ -68,6 +69,12 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
       },
       onDraw: (drawTool, display) => {
         actions.draw(drawTool, page.index, display);
+      },
+      onPath: (pathTool, points, pressures) => {
+        actions.drawPath(pathTool, page.index, points, pressures);
+      },
+      onErase: (ids) => {
+        actions.erase(ids);
       },
       onTextCreated: (display, text) => {
         actions.addText(page.index, display, text);
@@ -107,6 +114,9 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
             onTransform: (id, display, kind) =>
               callbacksRef.current?.onTransform(id, display, kind),
             onDraw: (drawTool, display) => callbacksRef.current?.onDraw(drawTool, display),
+            onPath: (pathTool, points, pressures) =>
+              callbacksRef.current?.onPath(pathTool, points, pressures),
+            onErase: (ids) => callbacksRef.current?.onErase(ids),
             onTextCreated: (display, text) => callbacksRef.current?.onTextCreated(display, text),
             onTextEdited: (id, text, display) =>
               callbacksRef.current?.onTextEdited(id, text, display),
@@ -169,6 +179,10 @@ export function PageObjectLayer({ page, zoom }: PageObjectLayerProps) {
   useEffect(() => {
     layer?.setTextDefaults(textDefaults.style, textDefaults.width);
   }, [layer, textDefaults]);
+
+  useEffect(() => {
+    layer?.setToolStyles(toolStyles);
+  }, [layer, toolStyles]);
 
   // Let the mouse through to the text layer unless it is over an object or a tool is active.
   useEffect(() => {

@@ -1,13 +1,17 @@
 import { useMemo } from 'react';
 import type { Command } from '../../application/commands';
 import { toAppError } from '../../application/errors';
-import type { DrawingTool, EditorTool } from '../../application/ports';
+import type { DrawingTool, EditorTool, PathTool } from '../../application/ports';
 import type { PageLookup, StylePatch } from '../../application/use-cases';
 import {
   copyObjects,
-  createRectangle,
+  createInk,
+  createLine,
+  createPolygon,
+  createShape,
   createText,
   createWhiteout,
+  eraseObjects,
   duplicateSelection,
   editText,
   nudgeObjects,
@@ -20,6 +24,7 @@ import {
   textFontKey,
   transformObject,
 } from '../../application/use-cases';
+import type { Point } from '../../domain/geometry';
 import type { DisplayFrame, HexColor, ObjectId, TextStyle } from '../../domain/objects';
 import { findObject } from '../../domain/objects';
 import { logDev } from '../app/devLog';
@@ -38,6 +43,13 @@ export interface EditorActions {
   readonly setTool: (tool: EditorTool) => void;
   readonly select: (ids: readonly ObjectId[]) => void;
   readonly draw: (tool: DrawingTool, pageIndex: number, display: DisplayFrame) => void;
+  readonly drawPath: (
+    tool: PathTool,
+    pageIndex: number,
+    points: readonly Point[],
+    pressures: readonly number[] | null,
+  ) => void;
+  readonly erase: (ids: readonly ObjectId[]) => void;
   readonly transform: (id: ObjectId, display: DisplayFrame, kind: 'move' | 'transform') => void;
   readonly addText: (pageIndex: number, display: DisplayFrame, text: string) => void;
   readonly finishTextEdit: (id: ObjectId, text: string, display: DisplayFrame) => void;
@@ -113,11 +125,42 @@ export function useEditorActions(): EditorActions {
         if (page === undefined) {
           return;
         }
+        const { shape } = useEditorStore.getState().toolStyles;
         runAndSelectNew(
           tool === 'whiteout'
             ? createWhiteout(page, display, newId)
-            : createRectangle(page, display, newId),
+            : createShape(page, display, newId, tool, shape),
         );
+      },
+      drawPath: (tool, pageIndex, points, pressures) => {
+        const page = pageLookup(pageIndex);
+        if (page === undefined) {
+          return;
+        }
+        const styles = useEditorStore.getState().toolStyles;
+        switch (tool) {
+          case 'pen':
+          case 'highlighter':
+            // Keep the pen active: drawings are usually made of many strokes.
+            run(createInk(page, points, pressures, styles[tool], tool === 'highlighter', newId));
+            break;
+          case 'line':
+          case 'arrow': {
+            const [start, end] = points;
+            if (start !== undefined && end !== undefined) {
+              runAndSelectNew(
+                createLine(page, [start, end], styles.shape, tool === 'arrow', newId),
+              );
+            }
+            break;
+          }
+          case 'polygon':
+            runAndSelectNew(createPolygon(page, points, styles.shape, newId));
+            break;
+        }
+      },
+      erase: (ids) => {
+        run(eraseObjects(model(), ids));
       },
       transform: (id, display, kind) => {
         run(transformObject(model(), id, display, pageLookup, kind));

@@ -19,6 +19,7 @@ function rect(id: string, x = 100): ShapeObject {
     stroke: '#000000',
     fill: null,
     strokeWidth: 1,
+    lineStyle: 'solid',
   };
 }
 

@@ -71,7 +71,11 @@ UI (React) → hooki → use-case (application) → port (interfejs)
    Open Sans, Latin Modern – `scripts/fonts/prepare_fonts.py`), własne pliki .ttf/.otf i fonty
    systemowe (Local Font Access API), osadzanie jako podzbiory (`subsetFonts`), pipeta i ostrzeżenie,
    że whiteout tylko zakrywa.
-4. Rysowanie i kształty.
+4. **Rysowanie i kształty** – `LineObject`, `PolygonObject`, `InkStroke`, elipsa i style linii;
+   wspólny opis ścieżek `objectPaint` (`domain/objects/paths.ts`) rysowany identycznie przez Fabric.js
+   i MuPDF; pióro z wygładzaniem (Chaikin) i grubością zależną od nacisku (obrys jako wielokąt),
+   zakreślacz w trybie „multiply”, gumka do własnych rysunków, Shift (45°, kwadrat, koło), linie
+   przyciągania (`domain/geometry/snapping.ts`), ustawienia narzędzi w panelu.
 5. Edycja istniejącego tekstu.
 6. Adnotacje.
 7. Obrazy.

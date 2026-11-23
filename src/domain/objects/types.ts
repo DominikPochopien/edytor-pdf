@@ -27,7 +27,8 @@ interface EditObjectBase {
   readonly opacity: number;
 }
 
-export type ShapeKind = 'rectangle';
+export type ShapeKind = 'rectangle' | 'ellipse';
+export type LineStyle = 'solid' | 'dashed' | 'dotted';
 
 export interface ShapeObject extends EditObjectBase {
   readonly kind: 'shape';
@@ -36,6 +37,44 @@ export interface ShapeObject extends EditObjectBase {
   readonly fill: HexColor | null;
   /** Line width in points. */
   readonly strokeWidth: number;
+  readonly lineStyle: LineStyle;
+}
+
+/**
+ * Objects defined by points. Points are in the object's local space: points relative to the
+ * frame centre, X right, Y down, before the frame's rotation — so moving, rotating and resizing
+ * work through the frame exactly like for rectangles.
+ */
+export interface LineObject extends EditObjectBase {
+  readonly kind: 'line';
+  readonly points: readonly [Point, Point];
+  readonly stroke: HexColor;
+  readonly strokeWidth: number;
+  readonly lineStyle: LineStyle;
+  readonly arrowStart: boolean;
+  readonly arrowEnd: boolean;
+}
+
+export interface PolygonObject extends EditObjectBase {
+  readonly kind: 'polygon';
+  readonly points: readonly Point[];
+  readonly stroke: HexColor | null;
+  readonly fill: HexColor | null;
+  readonly strokeWidth: number;
+  readonly lineStyle: LineStyle;
+}
+
+/** A freehand drawing (pen or highlighter). */
+export interface InkStroke extends EditObjectBase {
+  readonly kind: 'ink';
+  readonly points: readonly Point[];
+  /** Pen pressure 0…1 for each point, or null for a mouse (constant width). */
+  readonly pressures: readonly number[] | null;
+  readonly color: HexColor;
+  /** Nominal line width in points. */
+  readonly width: number;
+  /** Highlighter: drawn with "multiply", so the text underneath stays readable. */
+  readonly highlighter: boolean;
 }
 
 export type TextAlign = 'left' | 'center' | 'right' | 'justify';
@@ -70,9 +109,13 @@ export interface WhiteoutRect extends EditObjectBase {
 }
 
 /**
- * Everything the user added on top of the original document. Drawings, images,
- * annotations and redaction marks join this union in later stages.
+ * Everything the user added on top of the original document. Images, annotations and
+ * redaction marks join this union in later stages.
  */
-export type EditObject = ShapeObject | TextObject | WhiteoutRect;
+export type EditObject =
+  ShapeObject | TextObject | WhiteoutRect | LineObject | PolygonObject | InkStroke;
+
+/** Objects whose geometry is a list of points in local space. */
+export type PointObject = LineObject | PolygonObject | InkStroke;
 
 export type EditObjectKind = EditObject['kind'];

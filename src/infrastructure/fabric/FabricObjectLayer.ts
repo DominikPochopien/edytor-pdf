@@ -1,5 +1,6 @@
-import type { FabricObject, TPointerEventInfo } from 'fabric';
-import { Canvas, cache, Point, Rect, Textbox } from 'fabric';
+import { item } from '../../domain/arrays';
+import type { FabricObject, TPointerEvent, TPointerEventInfo } from 'fabric';
+import { Canvas, cache, Path, Point, Rect, Textbox } from 'fabric';
 import type {
   DrawingTool,
   EditorTool,
@@ -8,45 +9,77 @@ import type {
   ObjectLayer,
   ObjectLayerCallbacks,
   ObjectLayerFactory,
+  ToolStyles,
 } from '../../application/ports';
+import {
+  DEFAULT_HIGHLIGHTER_STYLE,
+  DEFAULT_PEN_STYLE,
+  DEFAULT_SHAPE_STYLE,
+  DEFAULT_TEXT_STYLE,
+  DEFAULT_TEXT_WIDTH,
+} from '../../application/use-cases';
+import type { Point as PlainPoint } from '../../domain/geometry';
+import { computeSnap, snapAngle45 } from '../../domain/geometry';
 import type { DisplayFrame, ObjectId, TextStyle } from '../../domain/objects';
-import { DEFAULT_TEXT_STYLE, DEFAULT_TEXT_WIDTH } from '../../application/use-cases';
+import {
+  arrowHead,
+  distanceToPolyline,
+  localToDisplay,
+  pressureWidth,
+  strokeOutline,
+} from '../../domain/objects';
+import {
+  createItem,
+  geometryKey,
+  HANDLE_SIZE,
+  newTextbox,
+  SELECTION_COLOR,
+  updateItem,
+} from './fabricItems';
 import { textboxOptions } from './textboxOptions';
 
-/** Selection handles and frame in the app's accent colour. */
-const SELECTION_COLOR = '#2f5fd0';
-const HANDLE_SIZE = 10;
 /** Extra margin (in CSS pixels) around the selected object that still counts as "over it". */
 const HIT_MARGIN = HANDLE_SIZE;
-const TRANSPARENT = 'transparent';
 const PREVIEW_DASH_LENGTH = 6;
 const PREVIEW_GAP_LENGTH = 4;
 const PREVIEW_DASH = [PREVIEW_DASH_LENGTH, PREVIEW_GAP_LENGTH];
-const TEXT_SELECTION_COLOR = 'rgba(47, 95, 208, 0.25)';
+/** Snap distance and polygon closing distance, in CSS pixels. */
+const SNAP_PIXELS = 6;
+const CLOSE_POLYGON_PIXELS = 8;
+const DUPLICATE_POINT_PIXELS = 2;
+/** Eraser radius in CSS pixels. */
+const ERASER_PIXELS = 8;
+const ERASED_OPACITY = 0.25;
+const GUIDE_COLOR = '#e11d48';
+const MIN_POLYGON_POINTS = 3;
 
-/** Text boxes are resized by width only (left/right handles); the font size is set in the panel. */
-const TEXT_CONTROLS = { tl: false, tr: false, bl: false, br: false, mt: false, mb: false } as const;
+type Gesture =
+  | {
+      readonly kind: 'box';
+      readonly tool: DrawingTool;
+      readonly start: Point;
+      readonly preview: Rect;
+    }
+  | {
+      readonly kind: 'line';
+      readonly tool: 'line' | 'arrow';
+      readonly start: Point;
+      preview: Path | null;
+    }
+  | {
+      readonly kind: 'freehand';
+      readonly tool: 'pen' | 'highlighter';
+      readonly points: PlainPoint[];
+      readonly pressures: number[];
+      readonly pen: boolean;
+      preview: Path | null;
+    }
+  | { readonly kind: 'erase'; readonly erased: Set<ObjectId> };
 
-const DRAWING_TOOLS: readonly EditorTool[] = ['rectangle', 'whiteout'];
-
-interface Drawing {
-  readonly tool: DrawingTool;
-  readonly start: Point;
-  readonly preview: Rect;
+interface Polygon {
+  readonly points: PlainPoint[];
+  preview: Path | null;
 }
-
-const COMMON_ITEM_OPTIONS = {
-  originX: 'center',
-  originY: 'center',
-  objectCaching: false,
-  borderColor: SELECTION_COLOR,
-  cornerColor: SELECTION_COLOR,
-  cornerStrokeColor: '#ffffff',
-  cornerSize: HANDLE_SIZE,
-  cornerStyle: 'circle',
-  transparentCorners: false,
-  padding: 0,
-} as const;
 
 /** Frame of a Fabric object in display space (Fabric scene units are display points). */
 function frameOf(target: FabricObject): DisplayFrame {
@@ -59,8 +92,21 @@ function frameOf(target: FabricObject): DisplayFrame {
   };
 }
 
-function isDrawingTool(tool: EditorTool): tool is DrawingTool {
-  return DRAWING_TOOLS.includes(tool);
+function svgPolyline(points: readonly PlainPoint[], closed: boolean): string {
+  const body = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+  return closed ? `${body} Z` : body;
+}
+
+function previewPath(d: string, options: Record<string, unknown>): Path {
+  return new Path(d, { selectable: false, evented: false, objectCaching: false, ...options });
+}
+
+function isPenEvent(event: TPointerEvent): boolean {
+  return (
+    typeof PointerEvent !== 'undefined' &&
+    event instanceof PointerEvent &&
+    event.pointerType === 'pen'
+  );
 }
 
 /** Fabric.js implementation of the editing layer over one page. */
@@ -68,20 +114,43 @@ export class FabricObjectLayer implements ObjectLayer {
   private readonly element: HTMLCanvasElement;
   private readonly canvas: Canvas;
   private readonly items = new Map<ObjectId, FabricObject>();
+  private readonly keys = new Map<ObjectId, string>();
+  private readonly layerObjects = new Map<ObjectId, LayerObject>();
   private readonly ids = new WeakMap<FabricObject, ObjectId>();
   private readonly measuredFamilies = new Set<string>();
+  private readonly guides: Path[] = [];
+  private pageSize = { width: 0, height: 0 };
   private tool: EditorTool = 'select';
   private syncingSelection = false;
-  private drawing: Drawing | null = null;
+  private gesture: Gesture | null = null;
+  private polygon: Polygon | null = null;
   /** A text box being typed with the text tool; it becomes an object when editing ends. */
   private pendingText: Textbox | null = null;
   private textDefaults: { style: TextStyle; width: number } = {
     style: DEFAULT_TEXT_STYLE,
     width: DEFAULT_TEXT_WIDTH,
   };
+  private styles: ToolStyles = {
+    pen: DEFAULT_PEN_STYLE,
+    highlighter: DEFAULT_HIGHLIGHTER_STYLE,
+    shape: DEFAULT_SHAPE_STYLE,
+  };
+
   private readonly onDocumentPointerDown = (event: PointerEvent): void => {
     if (event.target !== this.canvas.upperCanvasEl) {
       this.finishTextEditing();
+    }
+  };
+
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (this.polygon === null) {
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.finishPolygon();
+    } else if (event.key === 'Escape') {
+      this.cancelPolygon();
     }
   };
 
@@ -100,9 +169,11 @@ export class FabricObjectLayer implements ObjectLayer {
     });
     this.listen();
     document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
+    document.addEventListener('keydown', this.onKeyDown);
   }
 
   setSize(width: number, height: number, zoom: number): void {
+    this.pageSize = { width, height };
     this.canvas.setDimensions({ width: width * zoom, height: height * zoom });
     this.canvas.setZoom(zoom);
     this.canvas.requestRenderAll();
@@ -112,18 +183,33 @@ export class FabricObjectLayer implements ObjectLayer {
     const wanted = new Set(objects.map(({ object }) => object.id));
     for (const [id, item] of this.items) {
       if (!wanted.has(id)) {
-        this.canvas.remove(item);
-        this.items.delete(id);
+        this.removeItem(id, item);
       }
     }
+    const active = this.canvas.getActiveObject();
     objects.forEach((layerObject, index) => {
       const { id } = layerObject.object;
-      const existing = this.items.get(id);
-      const item = existing ?? this.createItem(layerObject);
-      this.update(item, layerObject);
-      if (existing === undefined) {
-        this.canvas.add(item);
+      this.layerObjects.set(id, layerObject);
+      const key = geometryKey(layerObject.object);
+      let item = this.items.get(id);
+      if (item !== undefined && this.keys.get(id) !== key) {
+        // New geometry or style: replace the Fabric object, keeping the selection.
+        const wasActive = item === active;
+        this.syncingSelection = true;
+        this.removeItem(id, item);
+        this.syncingSelection = false;
+        item = this.addItem(layerObject, key);
+        if (wasActive) {
+          this.select(item);
+        }
       }
+      item ??= this.addItem(layerObject, key);
+      if (layerObject.object.kind === 'text') {
+        this.forgetFallbackMeasurements(
+          textboxOptions(layerObject.object.style, 1, this.fonts).fontFamily,
+        );
+      }
+      updateItem(item, layerObject, this.fonts);
       this.canvas.moveObjectTo(item, index);
     });
     this.applyTool();
@@ -139,15 +225,12 @@ export class FabricObjectLayer implements ObjectLayer {
     ) {
       return;
     }
-    this.syncingSelection = true;
-    try {
-      if (target === undefined) {
-        this.canvas.discardActiveObject();
-      } else {
-        this.canvas.setActiveObject(target);
-      }
-    } finally {
+    if (target === undefined) {
+      this.syncingSelection = true;
+      this.canvas.discardActiveObject();
       this.syncingSelection = false;
+    } else {
+      this.select(target);
     }
     this.canvas.requestRenderAll();
   }
@@ -155,6 +238,7 @@ export class FabricObjectLayer implements ObjectLayer {
   setTool(tool: EditorTool): void {
     if (tool !== this.tool) {
       this.finishTextEditing();
+      this.cancelPolygon();
     }
     this.tool = tool;
     if (tool !== 'select' && tool !== 'text') {
@@ -167,8 +251,12 @@ export class FabricObjectLayer implements ObjectLayer {
     this.textDefaults = { style, width };
   }
 
+  setToolStyles(styles: ToolStyles): void {
+    this.styles = styles;
+  }
+
   hitTest(clientX: number, clientY: number): boolean {
-    if (this.isEditingText()) {
+    if (this.isEditingText() || this.polygon !== null) {
       return true;
     }
     const bounds = this.canvas.upperCanvasEl.getBoundingClientRect();
@@ -192,75 +280,36 @@ export class FabricObjectLayer implements ObjectLayer {
 
   dispose(): void {
     document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
+    document.removeEventListener('keydown', this.onKeyDown);
     this.items.clear();
     void this.canvas.dispose().then(() => {
       this.element.remove();
     });
   }
 
-  private createItem({ object }: LayerObject): FabricObject {
-    const item =
-      object.kind === 'text'
-        ? new Textbox(object.text, {
-            ...COMMON_ITEM_OPTIONS,
-            lockScalingY: true,
-            lockScalingFlip: true,
-            editable: true,
-            selectionColor: TEXT_SELECTION_COLOR,
-            cursorColor: SELECTION_COLOR,
-          })
-        : new Rect({ ...COMMON_ITEM_OPTIONS, strokeUniform: true });
-    if (item instanceof Textbox) {
-      item.setControlsVisibility(TEXT_CONTROLS);
-    }
-    this.ids.set(item, object.id);
-    this.items.set(object.id, item);
+  private addItem(layerObject: LayerObject, key: string): FabricObject {
+    const item = createItem(layerObject);
+    this.ids.set(item, layerObject.object.id);
+    this.items.set(layerObject.object.id, item);
+    this.keys.set(layerObject.object.id, key);
+    this.canvas.add(item);
     return item;
   }
 
-  private update(item: FabricObject, { object, display }: LayerObject): void {
-    const position = {
-      left: display.center.x,
-      top: display.center.y,
-      angle: display.angle,
-      scaleX: 1,
-      scaleY: 1,
-      opacity: object.opacity,
-    };
-    switch (object.kind) {
-      case 'shape':
-        item.set({
-          ...position,
-          width: display.width,
-          height: display.height,
-          fill: object.fill ?? TRANSPARENT,
-          stroke: object.stroke ?? TRANSPARENT,
-          strokeWidth: object.stroke === null ? 0 : object.strokeWidth,
-        });
-        break;
-      case 'whiteout':
-        item.set({
-          ...position,
-          width: display.width,
-          height: display.height,
-          fill: object.color,
-          stroke: TRANSPARENT,
-          strokeWidth: 0,
-        });
-        break;
-      case 'text':
-        if (item instanceof Textbox) {
-          const options = textboxOptions(object.style, display.width, this.fonts);
-          this.forgetFallbackMeasurements(options.fontFamily);
-          if (!item.isEditing) {
-            item.set({ text: object.text });
-          }
-          item.set({ ...options, ...position });
-          item.initDimensions();
-        }
-        break;
+  private removeItem(id: ObjectId, item: FabricObject): void {
+    this.canvas.remove(item);
+    this.items.delete(id);
+    this.keys.delete(id);
+    this.layerObjects.delete(id);
+  }
+
+  private select(item: FabricObject): void {
+    this.syncingSelection = true;
+    try {
+      this.canvas.setActiveObject(item);
+    } finally {
+      this.syncingSelection = false;
     }
-    item.setCoords();
   }
 
   /** Fabric caches glyph widths per family; drop anything measured before the font was loaded. */
@@ -303,17 +352,24 @@ export class FabricObjectLayer implements ObjectLayer {
 
   private listen(): void {
     this.canvas.on('object:modified', ({ target, action }) => {
+      this.clearGuides();
       const id = this.ids.get(target);
       // Fabric also reports the end of text editing as "modified"; that is handled separately.
       if (id === undefined || (target instanceof Textbox && action === undefined)) {
         return;
       }
-      const moved = action === 'drag';
       const frame = frameOf(target);
-      // Bake scaling into width/height so the stroke and later edits stay consistent.
-      target.set({ width: frame.width, height: frame.height, scaleX: 1, scaleY: 1 });
-      target.setCoords();
-      this.callbacks.onTransform(id, frame, moved ? 'move' : 'transform');
+      if (target instanceof Textbox) {
+        target.set({ width: frame.width, scaleX: 1, scaleY: 1 });
+        target.setCoords();
+      }
+      this.callbacks.onTransform(id, frame, action === 'drag' ? 'move' : 'transform');
+    });
+    this.canvas.on('object:moving', ({ target }) => {
+      this.snap(target);
+    });
+    this.canvas.on('mouse:up', () => {
+      this.clearGuides();
     });
     this.canvas.on('text:editing:exited', ({ target }) => {
       this.onEditingExited(target);
@@ -334,11 +390,64 @@ export class FabricObjectLayer implements ObjectLayer {
       this.onPointerDown(event);
     });
     this.canvas.on('mouse:move', (event) => {
-      this.updateDrawing(event);
+      this.onPointerMove(event);
     });
     this.canvas.on('mouse:up', (event) => {
-      this.finishDrawing(event);
+      this.onPointerUp(event);
     });
+    this.canvas.on('mouse:dblclick', () => {
+      if (this.polygon !== null) {
+        this.finishPolygon();
+      }
+    });
+  }
+
+  /** Alignment guides: edges and centres snap to the page and to other objects. */
+  private snap(target: FabricObject): void {
+    const zoom = this.canvas.getZoom();
+    target.setCoords();
+    const box = target.getBoundingRect();
+    const others = [
+      { x: 0, y: 0, width: this.pageSize.width, height: this.pageSize.height },
+      ...[...this.items.values()]
+        .filter((item) => item !== target)
+        .map((item) => {
+          const r = item.getBoundingRect();
+          return { x: r.left, y: r.top, width: r.width, height: r.height };
+        }),
+    ];
+    const result = computeSnap(
+      { x: box.left, y: box.top, width: box.width, height: box.height },
+      others,
+      SNAP_PIXELS / zoom,
+    );
+    if (result.dx !== 0 || result.dy !== 0) {
+      target.set({ left: target.left + result.dx, top: target.top + result.dy });
+      target.setCoords();
+    }
+    this.clearGuides();
+    for (const guide of result.guides) {
+      const coords: [number, number, number, number] =
+        guide.orientation === 'vertical'
+          ? [guide.position, 0, guide.position, this.pageSize.height]
+          : [0, guide.position, this.pageSize.width, guide.position];
+      const [x1, y1, x2, y2] = coords;
+      const line = previewPath(`M ${x1} ${y1} L ${x2} ${y2}`, {
+        stroke: GUIDE_COLOR,
+        strokeWidth: 1,
+        strokeUniform: true,
+        strokeDashArray: PREVIEW_DASH,
+        fill: '',
+      });
+      this.guides.push(line);
+      this.canvas.add(line);
+    }
+  }
+
+  private clearGuides(): void {
+    for (const guide of this.guides.splice(0)) {
+      this.canvas.remove(guide);
+    }
   }
 
   private onEditingExited(target: FabricObject): void {
@@ -365,39 +474,149 @@ export class FabricObjectLayer implements ObjectLayer {
   }
 
   private onPointerDown(event: TPointerEventInfo): void {
-    const { scenePoint, target } = event;
-    if (this.tool === 'eyedropper') {
-      this.callbacks.onPick({ x: scenePoint.x, y: scenePoint.y });
-      return;
-    }
-    if (this.tool === 'text') {
-      if (target instanceof Textbox && target !== this.pendingText) {
-        this.canvas.setActiveObject(target);
-        target.enterEditing();
+    const { scenePoint, target, e } = event;
+    const point = { x: scenePoint.x, y: scenePoint.y };
+    switch (this.tool) {
+      case 'select':
+        return;
+      case 'eyedropper':
+        this.callbacks.onPick(point);
+        return;
+      case 'text':
+        if (target instanceof Textbox && target !== this.pendingText) {
+          this.canvas.setActiveObject(target);
+          target.enterEditing();
+        } else if (this.pendingText === null) {
+          this.startText(scenePoint);
+        }
+        return;
+      case 'polygon':
+        this.addPolygonPoint(point);
+        return;
+      case 'line':
+      case 'arrow':
+        this.gesture = { kind: 'line', tool: this.tool, start: scenePoint, preview: null };
+        return;
+      case 'pen':
+      case 'highlighter': {
+        const pen = isPenEvent(e);
+        this.gesture = {
+          kind: 'freehand',
+          tool: this.tool,
+          points: [point],
+          pressures: [pen ? (e as PointerEvent).pressure : 1],
+          pen,
+          preview: null,
+        };
+        this.updateFreehandPreview();
         return;
       }
-      if (this.pendingText === null) {
-        this.startText(scenePoint);
+      case 'eraser':
+        this.gesture = { kind: 'erase', erased: new Set() };
+        this.erase(point);
+        return;
+      case 'rectangle':
+      case 'ellipse':
+      case 'whiteout':
+        this.startBox(this.tool, scenePoint);
+        return;
+    }
+  }
+
+  private onPointerMove({ scenePoint, e }: TPointerEventInfo): void {
+    const gesture = this.gesture;
+    if (gesture === null) {
+      if (this.polygon !== null) {
+        this.updatePolygonPreview({ x: scenePoint.x, y: scenePoint.y });
       }
       return;
     }
-    if (isDrawingTool(this.tool)) {
-      this.startDrawing(this.tool, scenePoint);
+    switch (gesture.kind) {
+      case 'box':
+        this.updateBox(gesture, scenePoint, e.shiftKey);
+        break;
+      case 'line':
+        this.updateLinePreview(gesture, this.lineEnd(gesture.start, scenePoint, e.shiftKey));
+        break;
+      case 'freehand':
+        for (const sample of this.samples(e, scenePoint)) {
+          gesture.points.push(sample.point);
+          gesture.pressures.push(gesture.pen ? sample.pressure : 1);
+        }
+        this.updateFreehandPreview();
+        break;
+      case 'erase':
+        this.erase({ x: scenePoint.x, y: scenePoint.y });
+        break;
     }
+  }
+
+  private onPointerUp({ scenePoint, e }: TPointerEventInfo): void {
+    const gesture = this.gesture;
+    this.gesture = null;
+    if (gesture === null) {
+      return;
+    }
+    switch (gesture.kind) {
+      case 'box': {
+        this.canvas.remove(gesture.preview);
+        this.callbacks.onDraw(gesture.tool, this.boxFrame(gesture.start, scenePoint, e.shiftKey));
+        break;
+      }
+      case 'line': {
+        if (gesture.preview !== null) {
+          this.canvas.remove(gesture.preview);
+        }
+        const end = this.lineEnd(gesture.start, scenePoint, e.shiftKey);
+        this.callbacks.onPath(
+          gesture.tool,
+          [{ x: gesture.start.x, y: gesture.start.y }, end],
+          null,
+        );
+        break;
+      }
+      case 'freehand':
+        if (gesture.preview !== null) {
+          this.canvas.remove(gesture.preview);
+        }
+        this.callbacks.onPath(gesture.tool, gesture.points, gesture.pen ? gesture.pressures : null);
+        break;
+      case 'erase':
+        for (const id of gesture.erased) {
+          const item = this.items.get(id);
+          if (item !== undefined) {
+            item.opacity = this.layerObjects.get(id)?.object.opacity ?? 1;
+          }
+        }
+        if (gesture.erased.size > 0) {
+          this.callbacks.onErase([...gesture.erased]);
+        }
+        break;
+    }
+    this.canvas.requestRenderAll();
+  }
+
+  /** All pointer positions since the last event (smoother lines with a fast pen). */
+  private samples(e: TPointerEvent, last: Point): { point: PlainPoint; pressure: number }[] {
+    const coalesced =
+      typeof PointerEvent !== 'undefined' && e instanceof PointerEvent
+        ? e.getCoalescedEvents()
+        : [];
+    const events = coalesced.length > 0 ? coalesced : [e];
+    return events.map((event) => {
+      const point = event === e ? last : this.canvas.getScenePoint(event);
+      const pressure = event instanceof PointerEvent ? event.pressure : 1;
+      return { point: { x: point.x, y: point.y }, pressure };
+    });
   }
 
   private startText(point: Point): void {
     const { style, width } = this.textDefaults;
     const options = textboxOptions(style, width, this.fonts);
     this.forgetFallbackMeasurements(options.fontFamily);
-    const box = new Textbox('', {
-      ...COMMON_ITEM_OPTIONS,
-      ...options,
-      editable: true,
-      selectionColor: TEXT_SELECTION_COLOR,
-      cursorColor: SELECTION_COLOR,
-    });
-    box.setControlsVisibility(TEXT_CONTROLS);
+    const box = newTextbox('');
+    box.set(options);
+    box.initDimensions();
     // The click marks the top-left corner of the new text box.
     box.set({ left: point.x + width / 2, top: point.y + box.height / 2 });
     this.pendingText = box;
@@ -407,33 +626,33 @@ export class FabricObjectLayer implements ObjectLayer {
     this.canvas.requestRenderAll();
   }
 
-  private startDrawing(tool: DrawingTool, scenePoint: Point): void {
+  private startBox(tool: DrawingTool, start: Point): void {
     const preview = new Rect({
       originX: 'left',
       originY: 'top',
-      left: scenePoint.x,
-      top: scenePoint.y,
+      left: start.x,
+      top: start.y,
       width: 0,
       height: 0,
-      fill: TRANSPARENT,
+      fill: '',
       stroke: SELECTION_COLOR,
       strokeWidth: 1,
       strokeUniform: true,
       strokeDashArray: PREVIEW_DASH,
+      rx: 0,
       selectable: false,
       evented: false,
     });
+    if (tool === 'ellipse') {
+      preview.set({ rx: 0, ry: 0 });
+    }
     this.canvas.add(preview);
-    this.drawing = { tool, start: scenePoint, preview };
+    this.gesture = { kind: 'box', tool, start, preview };
   }
 
-  private drawnBox(scenePoint: Point, constrained: boolean): DisplayFrame | null {
-    if (this.drawing === null) {
-      return null;
-    }
-    const { start } = this.drawing;
-    let dx = scenePoint.x - start.x;
-    let dy = scenePoint.y - start.y;
+  private boxFrame(start: Point, end: Point, constrained: boolean): DisplayFrame {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
     if (constrained) {
       const side = Math.max(Math.abs(dx), Math.abs(dy));
       dx = Math.sign(dx || 1) * side;
@@ -447,29 +666,146 @@ export class FabricObjectLayer implements ObjectLayer {
     };
   }
 
-  private updateDrawing({ scenePoint, e }: TPointerEventInfo): void {
-    const box = this.drawnBox(scenePoint, e.shiftKey);
-    if (box === null || this.drawing === null) {
-      return;
-    }
-    this.drawing.preview.set({
+  private updateBox(
+    gesture: Extract<Gesture, { kind: 'box' }>,
+    point: Point,
+    constrained: boolean,
+  ): void {
+    const box = this.boxFrame(gesture.start, point, constrained);
+    gesture.preview.set({
       left: box.center.x - box.width / 2,
       top: box.center.y - box.height / 2,
       width: box.width,
       height: box.height,
+      ...(gesture.tool === 'ellipse' ? { rx: box.width / 2, ry: box.height / 2 } : {}),
     });
     this.canvas.requestRenderAll();
   }
 
-  private finishDrawing({ scenePoint, e }: TPointerEventInfo): void {
-    const box = this.drawnBox(scenePoint, e.shiftKey);
-    if (box === null || this.drawing === null) {
+  private lineEnd(start: Point, end: Point, constrained: boolean): PlainPoint {
+    const to = { x: end.x, y: end.y };
+    return constrained ? snapAngle45(start, to) : to;
+  }
+
+  private updateLinePreview(gesture: Extract<Gesture, { kind: 'line' }>, end: PlainPoint): void {
+    if (gesture.preview !== null) {
+      this.canvas.remove(gesture.preview);
+    }
+    const width = this.styles.shape.strokeWidth;
+    const start = { x: gesture.start.x, y: gesture.start.y };
+    let d = svgPolyline([start, end], false);
+    if (gesture.tool === 'arrow') {
+      d += ` ${svgPolyline(arrowHead(end, start, width), true)}`;
+    }
+    const color = this.styles.shape.stroke ?? SELECTION_COLOR;
+    gesture.preview = previewPath(d, {
+      stroke: color,
+      strokeWidth: width,
+      fill: gesture.tool === 'arrow' ? color : '',
+    });
+    this.canvas.add(gesture.preview);
+    this.canvas.requestRenderAll();
+  }
+
+  private updateFreehandPreview(): void {
+    const gesture = this.gesture;
+    if (gesture?.kind !== 'freehand') {
       return;
     }
-    const { tool, preview } = this.drawing;
-    this.canvas.remove(preview);
-    this.drawing = null;
-    this.callbacks.onDraw(tool, box);
+    if (gesture.preview !== null) {
+      this.canvas.remove(gesture.preview);
+    }
+    const style = gesture.tool === 'pen' ? this.styles.pen : this.styles.highlighter;
+    const widths = gesture.pressures.map((p) =>
+      pressureWidth(style.width, gesture.pen ? p : undefined),
+    );
+    gesture.preview = previewPath(svgPolyline(strokeOutline(gesture.points, widths), true), {
+      fill: style.color,
+      opacity: style.opacity,
+      globalCompositeOperation: gesture.tool === 'highlighter' ? 'multiply' : 'source-over',
+    });
+    this.canvas.add(gesture.preview);
+    this.canvas.requestRenderAll();
+  }
+
+  private erase(point: PlainPoint): void {
+    const gesture = this.gesture;
+    if (gesture?.kind !== 'erase') {
+      return;
+    }
+    const radius = ERASER_PIXELS / this.canvas.getZoom();
+    for (const [id, layerObject] of this.layerObjects) {
+      const { object, display } = layerObject;
+      if (object.kind !== 'ink' || gesture.erased.has(id)) {
+        continue;
+      }
+      const line = localToDisplay(object.points, display);
+      if (distanceToPolyline(point, line) <= radius + object.width / 2) {
+        gesture.erased.add(id);
+        const item = this.items.get(id);
+        if (item !== undefined) {
+          item.opacity = ERASED_OPACITY;
+        }
+      }
+    }
+    this.canvas.requestRenderAll();
+  }
+
+  private addPolygonPoint(point: PlainPoint): void {
+    const zoom = this.canvas.getZoom();
+    if (this.polygon === null) {
+      this.polygon = { points: [point], preview: null };
+      return;
+    }
+    const { points } = this.polygon;
+    const first = item(points, 0);
+    const last = item(points, -1);
+    if (
+      points.length >= MIN_POLYGON_POINTS &&
+      Math.hypot(point.x - first.x, point.y - first.y) <= CLOSE_POLYGON_PIXELS / zoom
+    ) {
+      this.finishPolygon();
+      return;
+    }
+    if (Math.hypot(point.x - last.x, point.y - last.y) > DUPLICATE_POINT_PIXELS / zoom) {
+      points.push(point);
+    }
+    this.updatePolygonPreview(point);
+  }
+
+  private updatePolygonPreview(cursor: PlainPoint): void {
+    const polygon = this.polygon;
+    if (polygon === null) {
+      return;
+    }
+    if (polygon.preview !== null) {
+      this.canvas.remove(polygon.preview);
+    }
+    polygon.preview = previewPath(svgPolyline([...polygon.points, cursor], false), {
+      stroke: this.styles.shape.stroke ?? SELECTION_COLOR,
+      strokeWidth: this.styles.shape.strokeWidth,
+      strokeUniform: true,
+      fill: '',
+    });
+    this.canvas.add(polygon.preview);
+    this.canvas.requestRenderAll();
+  }
+
+  private finishPolygon(): void {
+    const polygon = this.polygon;
+    if (polygon === null) {
+      return;
+    }
+    this.cancelPolygon();
+    this.callbacks.onPath('polygon', polygon.points, null);
+  }
+
+  private cancelPolygon(): void {
+    if (this.polygon !== null && this.polygon.preview !== null) {
+      this.canvas.remove(this.polygon.preview);
+    }
+    this.polygon = null;
+    this.canvas.requestRenderAll();
   }
 }
 

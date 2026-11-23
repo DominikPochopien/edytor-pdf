@@ -1,6 +1,14 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import type { LucideIcon } from 'lucide-react';
 import {
+  Circle,
   ChevronDown,
+  Eraser,
+  Highlighter,
+  MoveUpRight,
+  PenLine,
+  Pentagon,
+  Slash,
   CircleHelp,
   FileText,
   Info,
@@ -26,6 +34,7 @@ import {
   ZOOM_PRESETS,
   zoomToPercent,
 } from '../../../application/viewer';
+import type { EditorTool } from '../../../application/ports';
 import { useDocumentActions } from '../../hooks/useDocumentActions';
 import { useEditorActions } from '../../hooks/useEditorActions';
 import { useSaveActions } from '../../hooks/useSaveActions';
@@ -196,52 +205,61 @@ function HistoryButtons() {
   );
 }
 
+const TOOLS: readonly {
+  readonly tool: EditorTool;
+  readonly key: string;
+  readonly label:
+    | 'toolSelect'
+    | 'toolText'
+    | 'toolPen'
+    | 'toolHighlighter'
+    | 'toolEraser'
+    | 'toolRectangle'
+    | 'toolEllipse'
+    | 'toolLine'
+    | 'toolArrow'
+    | 'toolPolygon'
+    | 'toolWhiteout';
+  readonly icon: LucideIcon;
+  readonly groupEnd?: boolean;
+}[] = [
+  { tool: 'select', key: 'V', label: 'toolSelect', icon: MousePointer2 },
+  { tool: 'text', key: 'T', label: 'toolText', icon: Type, groupEnd: true },
+  { tool: 'pen', key: 'P', label: 'toolPen', icon: PenLine },
+  { tool: 'highlighter', key: 'H', label: 'toolHighlighter', icon: Highlighter },
+  { tool: 'eraser', key: 'E', label: 'toolEraser', icon: Eraser, groupEnd: true },
+  { tool: 'rectangle', key: 'R', label: 'toolRectangle', icon: Square },
+  { tool: 'ellipse', key: 'O', label: 'toolEllipse', icon: Circle },
+  { tool: 'line', key: 'L', label: 'toolLine', icon: Slash },
+  { tool: 'arrow', key: 'A', label: 'toolArrow', icon: MoveUpRight },
+  { tool: 'polygon', key: 'G', label: 'toolPolygon', icon: Pentagon, groupEnd: true },
+  { tool: 'whiteout', key: 'W', label: 'toolWhiteout', icon: SquareDashed },
+];
+
 function ToolButtons() {
   const { t } = useTranslation();
   const tool = useEditorStore((s) => s.tool);
   const { setTool } = useEditorActions();
   return (
-    <div role="group" aria-label={t('toolbar.tools')} className="flex items-center gap-1">
-      <IconButton
-        label={t('toolbar.toolSelect')}
-        shortcut="V"
-        icon={<MousePointer2 aria-hidden className="size-5" />}
-        active={tool === 'select'}
-        aria-pressed={tool === 'select'}
-        onClick={() => {
-          setTool('select');
-        }}
-      />
-      <IconButton
-        label={t('toolbar.toolText')}
-        shortcut="T"
-        icon={<Type aria-hidden className="size-5" />}
-        active={tool === 'text'}
-        aria-pressed={tool === 'text'}
-        onClick={() => {
-          setTool('text');
-        }}
-      />
-      <IconButton
-        label={t('toolbar.toolRectangle')}
-        shortcut="R"
-        icon={<Square aria-hidden className="size-5" />}
-        active={tool === 'rectangle'}
-        aria-pressed={tool === 'rectangle'}
-        onClick={() => {
-          setTool('rectangle');
-        }}
-      />
-      <IconButton
-        label={t('toolbar.toolWhiteout')}
-        shortcut="W"
-        icon={<SquareDashed aria-hidden className="size-5" />}
-        active={tool === 'whiteout'}
-        aria-pressed={tool === 'whiteout'}
-        onClick={() => {
-          setTool('whiteout');
-        }}
-      />
+    <div role="group" aria-label={t('toolbar.tools')} className="flex items-center gap-0.5">
+      {TOOLS.map(({ tool: id, key, label, icon: Icon, groupEnd }) => (
+        <div key={id} className="flex items-center">
+          <IconButton
+            label={t(`toolbar.${label}`)}
+            shortcut={key}
+            icon={<Icon aria-hidden className="size-5" />}
+            active={tool === id}
+            aria-pressed={tool === id}
+            data-testid={`tool-${id}`}
+            onClick={() => {
+              setTool(id);
+            }}
+          />
+          {groupEnd === true && (
+            <span aria-hidden className="mx-1 h-6 w-px bg-neutral-200 dark:bg-neutral-700" />
+          )}
+        </div>
+      ))}
     </div>
   );
 }

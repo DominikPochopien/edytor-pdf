@@ -1,9 +1,12 @@
 import type * as Mupdf from 'mupdf';
 import type { ExportResources, TextExportInfo } from '../../application/ports';
-import type { EditObject, ShapeObject, TextObject, WhiteoutRect } from '../../domain/objects';
+import type { EditObject, Paint, PathCommand, TextObject } from '../../domain/objects';
 import {
+  applyDashes,
   baselineOffset,
+  flattenPath,
   hexToRgb,
+  objectPaint,
   lineStart,
   UNDERLINE_OFFSET,
   UNDERLINE_THICKNESS,
@@ -64,49 +67,82 @@ export function localToPdf(mupdf: MupdfModule, object: EditObject): Mupdf.Matrix
   );
 }
 
-function rectanglePath(mupdf: MupdfModule, width: number, height: number): Mupdf.Path {
+function toMupdfPath(mupdf: MupdfModule, commands: readonly PathCommand[]): Mupdf.Path {
   const path = new mupdf.Path();
-  path.rect(-width / 2, -height / 2, width / 2, height / 2);
+  for (const c of commands) {
+    switch (c.op) {
+      case 'M':
+        path.moveTo(c.p.x, c.p.y);
+        break;
+      case 'L':
+        path.lineTo(c.p.x, c.p.y);
+        break;
+      case 'C':
+        path.curveTo(c.c1.x, c.c1.y, c.c2.x, c.c2.y, c.p.x, c.p.y);
+        break;
+      case 'Z':
+        path.closePath();
+        break;
+    }
+  }
   return path;
 }
 
-function paintShape({ mupdf, device }: PaintContext, shape: ShapeObject, ctm: Mupdf.Matrix): void {
-  const path = rectanglePath(mupdf, shape.frame.width, shape.frame.height);
-  try {
-    const rgb = mupdf.ColorSpace.DeviceRGB;
-    if (shape.fill !== null) {
-      device.fillPath(path, false, ctm, rgb, hexToRgb(shape.fill), shape.opacity);
-    }
-    if (shape.stroke !== null && shape.strokeWidth > 0) {
-      const stroke = new mupdf.StrokeState({
-        lineCap: 'Butt',
-        lineJoin: 'Miter',
-        lineWidth: shape.strokeWidth,
-        miterLimit: MITER_LIMIT,
-      });
-      device.strokePath(path, stroke, ctm, rgb, hexToRgb(shape.stroke), shape.opacity);
-      stroke.destroy();
-    }
-  } finally {
-    path.destroy();
+/** Dashes as separate segments (the API ignores StrokeState dash patterns). */
+function dashedPath(mupdf: MupdfModule, paint: Paint): Mupdf.Path {
+  const path = new mupdf.Path();
+  for (const dash of applyDashes(flattenPath(paint.path), paint.dash ?? [])) {
+    dash.forEach((p, i) => {
+      if (i === 0) {
+        path.moveTo(p.x, p.y);
+      } else {
+        path.lineTo(p.x, p.y);
+      }
+    });
   }
+  return path;
 }
 
-function paintWhiteout(
-  { mupdf, device }: PaintContext,
-  whiteout: WhiteoutRect,
-  ctm: Mupdf.Matrix,
-): void {
-  const path = rectanglePath(mupdf, whiteout.frame.width, whiteout.frame.height);
+/** Draws a shared path description (the same one the editing layer shows). */
+function paintPath({ mupdf, device }: PaintContext, paint: Paint, ctm: Mupdf.Matrix): void {
+  const path = toMupdfPath(mupdf, paint.path);
+  const rgb = mupdf.ColorSpace.DeviceRGB;
+  const multiply = paint.blend === 'multiply';
+  // A highlighter is drawn in a transparency group with the "Multiply" blend mode.
+  const alpha = multiply ? 1 : paint.opacity;
   try {
-    device.fillPath(
-      path,
-      false,
-      ctm,
-      mupdf.ColorSpace.DeviceRGB,
-      hexToRgb(whiteout.color),
-      whiteout.opacity,
-    );
+    if (multiply) {
+      const thin = new mupdf.StrokeState({
+        lineCap: 'Butt',
+        lineJoin: 'Miter',
+        lineWidth: 0,
+        miterLimit: MITER_LIMIT,
+      });
+      const area = mupdf.Rect.transform(path.getBounds(thin, mupdf.Matrix.identity), ctm);
+      thin.destroy();
+      device.beginGroup(area, rgb, false, false, 'Multiply', paint.opacity);
+    }
+    if (paint.fill !== null) {
+      device.fillPath(path, false, ctm, rgb, hexToRgb(paint.fill), alpha);
+    }
+    if (paint.stroke !== null && paint.strokeWidth > 0) {
+      const cap = paint.lineCap === 'round' ? 'Round' : 'Butt';
+      const stroke = new mupdf.StrokeState({
+        lineCap: cap,
+        lineJoin: paint.lineCap === 'round' ? 'Round' : 'Miter',
+        lineWidth: paint.strokeWidth,
+        miterLimit: MITER_LIMIT,
+      });
+      const outline = paint.dash === null ? path : dashedPath(mupdf, paint);
+      device.strokePath(outline, stroke, ctm, rgb, hexToRgb(paint.stroke), alpha);
+      if (outline !== path) {
+        outline.destroy();
+      }
+      stroke.destroy();
+    }
+    if (multiply) {
+      device.endGroup();
+    }
   } finally {
     path.destroy();
   }
@@ -184,10 +220,11 @@ export function paintObject(
   const ctm = context.mupdf.Matrix.concat(localToPdf(context.mupdf, object), pdfToDevice);
   switch (object.kind) {
     case 'shape':
-      paintShape(context, object, ctm);
-      break;
     case 'whiteout':
-      paintWhiteout(context, object, ctm);
+    case 'line':
+    case 'polygon':
+    case 'ink':
+      paintPath(context, objectPaint(object), ctm);
       break;
     case 'text': {
       const info = context.resources.texts[object.id];

@@ -27,11 +27,14 @@ export class AddObjectsCommand implements Command {
 }
 
 export class RemoveObjectsCommand implements Command {
-  readonly label = 'remove';
   private readonly entries: readonly { readonly object: EditObject; readonly index: number }[];
 
   /** Remembers where each object was in the stacking order, so Undo restores it exactly. */
-  constructor(model: EditModel, ids: readonly ObjectId[]) {
+  constructor(
+    model: EditModel,
+    ids: readonly ObjectId[],
+    readonly label: CommandLabel = 'remove',
+  ) {
     const remove = new Set(ids);
     this.entries = model.objects
       .map((object, index) => ({ object, index }))

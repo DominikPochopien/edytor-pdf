@@ -145,7 +145,18 @@ export function useKeyboardShortcuts(): void {
         editing.setTool('select');
         return true;
       }
-      const toolKeys: Record<string, EditorTool> = { r: 'rectangle', t: 'text', w: 'whiteout' };
+      const toolKeys: Record<string, EditorTool> = {
+        t: 'text',
+        p: 'pen',
+        h: 'highlighter',
+        e: 'eraser',
+        r: 'rectangle',
+        o: 'ellipse',
+        l: 'line',
+        a: 'arrow',
+        g: 'polygon',
+        w: 'whiteout',
+      };
       const toolForKey = toolKeys[key];
       if (!ctrl && !event.altKey && toolForKey !== undefined) {
         editing.setTool(toolForKey);

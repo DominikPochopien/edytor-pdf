@@ -38,6 +38,7 @@ function rect(id: string, pageIndex = 0, x = 100, y = 700): ShapeObject {
     stroke: '#dc2626',
     fill: null,
     strokeWidth: 2,
+    lineStyle: 'solid',
   };
 }
 

@@ -35,6 +35,7 @@ function squareAt(page: PageInfo, x: number, y: number, fill = '#ff0000'): Shape
     stroke: '#0000ff',
     fill,
     strokeWidth: 2,
+    lineStyle: 'solid',
   };
 }
 

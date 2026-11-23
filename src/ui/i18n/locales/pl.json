@@ -70,7 +70,17 @@
     "unsaved": "Niezapisane zmiany",
     "toolText": "Tekst",
     "toolWhiteout": "Zamalowanie (whiteout)",
-    "toolEyedropper": "Pipeta"
+    "toolEyedropper": "Pipeta",
+    "toolPen": "Pióro",
+    "toolHighlighter": "Zakreślacz",
+    "toolEraser": "Gumka (do własnych rysunków)",
+    "toolLine": "Linia",
+    "toolArrow": "Strzałka",
+    "toolEllipse": "Elipsa",
+    "toolPolygon": "Wielokąt",
+    "drawTools": "Rysowanie",
+    "shapeTools": "Kształty",
+    "moreShapes": "Więcej kształtów"
   },
   "sidebar": {
     "label": "Panel boczny",
@@ -141,7 +151,15 @@
     "deselect": "Odznacz, wróć do narzędzia Zaznacz",
     "square": "Kwadrat zamiast prostokąta (podczas rysowania)",
     "toolText": "Narzędzie Tekst",
-    "toolWhiteout": "Narzędzie Zamalowanie"
+    "toolWhiteout": "Narzędzie Zamalowanie",
+    "toolPen": "Pióro",
+    "toolHighlighter": "Zakreślacz",
+    "toolEraser": "Gumka",
+    "toolLine": "Linia",
+    "toolArrow": "Strzałka",
+    "toolEllipse": "Elipsa",
+    "toolPolygon": "Wielokąt",
+    "shiftShapes": "Prosta linia (co 45°), kwadrat, koło – podczas rysowania"
   },
   "about": {
     "title": "O programie",
@@ -178,12 +196,14 @@
     "reorder": "zmiana kolejności warstw",
     "paste": "wklejenie",
     "duplicate": "duplikowanie",
-    "edit-text": "edycja tekstu"
+    "edit-text": "edycja tekstu",
+    "draw": "rysowanie",
+    "erase": "wymazanie"
   },
   "properties": {
     "title": "Właściwości",
     "empty": "Zaznacz obiekt, aby zmienić jego wygląd, położenie lub rozmiar.",
-    "hint": "Narzędziami Tekst (T), Prostokąt (R) i Zamalowanie (W) dodasz obiekty. Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
+    "hint": "Wybierz narzędzie na pasku: Tekst (T), Pióro (P), Zakreślacz (H), kształty (R, O, L, A, G) lub Zamalowanie (W). Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
     "shape": "Prostokąt",
     "position": "Położenie (pt)",
     "x": "X",
@@ -229,7 +249,27 @@
     "pickColor": "Pobierz kolor z tła strony",
     "pickHint": "Kliknij na stronie miejsce, z którego chcesz pobrać kolor.",
     "whiteoutWarning": "Zamalowanie tylko zakrywa treść. Tekst i obrazy pod spodem nadal są w pliku – można je skopiować lub odsłonić. Aby trwale usunąć treść, użyj Redakcji.",
-    "textHint": "Kliknij dwukrotnie w ramkę, aby edytować tekst. Uchwytami po bokach zmienisz szerokość ramki."
+    "textHint": "Kliknij dwukrotnie w ramkę, aby edytować tekst. Uchwytami po bokach zmienisz szerokość ramki.",
+    "ellipse": "Elipsa",
+    "line": "Linia",
+    "arrow": "Strzałka",
+    "polygon": "Wielokąt",
+    "ink": "Rysunek",
+    "highlight": "Zakreślenie",
+    "lineStyle": "Styl linii",
+    "lineSolid": "Ciągła",
+    "lineDashed": "Kreskowana",
+    "lineDotted": "Kropkowana",
+    "arrowStart": "Grot na początku",
+    "arrowEnd": "Grot na końcu",
+    "inkColor": "Kolor",
+    "inkWidth": "Grubość (pt)",
+    "toolSettings": "Ustawienia narzędzia",
+    "penHint": "Rysuj myszą lub rysikiem – siła nacisku zmienia grubość linii.",
+    "highlighterHint": "Zakreślacz jest półprzezroczysty i nie zasłania tekstu.",
+    "eraserHint": "Przeciągnij po własnych rysunkach, aby je usunąć. Treści z oryginalnego PDF-a gumka nie zmienia.",
+    "polygonHint": "Klikaj kolejne wierzchołki. Zakończ dwuklikiem, Enterem lub kliknięciem w pierwszy punkt. Esc anuluje.",
+    "shiftHint": "Z klawiszem Shift: linia pozioma, pionowa lub pod kątem 45°, kwadrat, koło."
   },
   "discard": {
     "title": "Masz niezapisane zmiany",

@@ -5,6 +5,8 @@ import type {
   EditObject,
   HexColor,
   ObjectId,
+  LineStyle,
+  ShapeKind,
   ShapeObject,
   WhiteoutRect,
 } from '../../domain/objects';
@@ -16,6 +18,7 @@ import {
   moveFrameOnScreen,
 } from '../../domain/objects';
 import type { Command } from '../commands';
+import { refreshPointFrame, withDisplayFrame } from './pointObjects';
 import {
   AddObjectsCommand,
   RemoveObjectsCommand,
@@ -29,7 +32,8 @@ export const DEFAULT_SHAPE_STYLE = {
   fill: null,
   strokeWidth: 2,
   opacity: 1,
-} as const satisfies Pick<ShapeObject, 'stroke' | 'fill' | 'strokeWidth' | 'opacity'>;
+  lineStyle: 'solid',
+} as const satisfies Pick<ShapeObject, 'stroke' | 'fill' | 'strokeWidth' | 'opacity' | 'lineStyle'>;
 
 /** Size of a shape created by a single click (no drag), in points. */
 export const DEFAULT_SHAPE_SIZE = { width: 120, height: 80 } as const;
@@ -52,20 +56,35 @@ function drawnFrame(display: DisplayFrame): DisplayFrame {
   return small ? { ...display, ...DEFAULT_SHAPE_SIZE } : display;
 }
 
+export type ShapeToolStyle = Pick<
+  ShapeObject,
+  'stroke' | 'fill' | 'strokeWidth' | 'opacity' | 'lineStyle'
+>;
+
+export function createShape(
+  page: PageInfo,
+  display: DisplayFrame,
+  newId: IdGenerator,
+  shape: ShapeKind = 'rectangle',
+  style: ShapeToolStyle = DEFAULT_SHAPE_STYLE,
+): Command {
+  const object: ShapeObject = {
+    id: newId(),
+    kind: 'shape',
+    shape,
+    pageIndex: page.index,
+    frame: displayToFrame(drawnFrame(display), page),
+    ...style,
+  };
+  return new AddObjectsCommand([object]);
+}
+
 export function createRectangle(
   page: PageInfo,
   display: DisplayFrame,
   newId: IdGenerator,
 ): Command {
-  const shape: ShapeObject = {
-    id: newId(),
-    kind: 'shape',
-    shape: 'rectangle',
-    pageIndex: page.index,
-    frame: displayToFrame(drawnFrame(display), page),
-    ...DEFAULT_SHAPE_STYLE,
-  };
-  return new AddObjectsCommand([shape]);
+  return createShape(page, display, newId);
 }
 
 export function createWhiteout(
@@ -97,11 +116,7 @@ export function transformObject(
   if (object === undefined || page === undefined) {
     return null;
   }
-  return new UpdateObjectsCommand(
-    [object],
-    [{ ...object, frame: displayToFrame(display, page) }],
-    kind,
-  );
+  return new UpdateObjectsCommand([object], [withDisplayFrame(object, display, page)], kind);
 }
 
 function selected(model: EditModel, ids: readonly ObjectId[]): EditObject[] {
@@ -197,25 +212,61 @@ export interface StylePatch {
   readonly fill?: HexColor | null;
   readonly strokeWidth?: number;
   readonly opacity?: number;
-  /** Whiteout colour. */
+  /** Whiteout and ink colour. */
   readonly color?: HexColor;
+  readonly lineStyle?: LineStyle;
+  readonly arrowStart?: boolean;
+  readonly arrowEnd?: boolean;
+  /** Ink line width. */
+  readonly width?: number;
 }
 
 function applyStyle(object: EditObject, patch: StylePatch): EditObject {
   const opacity = patch.opacity ?? object.opacity;
+  const stroke = (current: HexColor | null): HexColor | null =>
+    patch.stroke === undefined ? current : patch.stroke;
+  const fill = (current: HexColor | null): HexColor | null =>
+    patch.fill === undefined ? current : patch.fill;
   switch (object.kind) {
     case 'shape':
       return {
         ...object,
         opacity,
-        stroke: patch.stroke === undefined ? object.stroke : patch.stroke,
-        fill: patch.fill === undefined ? object.fill : patch.fill,
+        stroke: stroke(object.stroke),
+        fill: fill(object.fill),
         strokeWidth: patch.strokeWidth ?? object.strokeWidth,
+        lineStyle: patch.lineStyle ?? object.lineStyle,
       };
     case 'whiteout':
       return { ...object, opacity, color: patch.color ?? object.color };
     case 'text':
       return { ...object, opacity };
+    case 'line':
+      return refreshPointFrame({
+        ...object,
+        opacity,
+        stroke: stroke(object.stroke) ?? object.stroke,
+        strokeWidth: patch.strokeWidth ?? object.strokeWidth,
+        lineStyle: patch.lineStyle ?? object.lineStyle,
+        arrowStart: patch.arrowStart ?? object.arrowStart,
+        arrowEnd: patch.arrowEnd ?? object.arrowEnd,
+      });
+    case 'polygon':
+      return refreshPointFrame({
+        ...object,
+        opacity,
+        stroke: stroke(object.stroke),
+        fill: fill(object.fill),
+        strokeWidth: patch.strokeWidth ?? object.strokeWidth,
+        lineStyle: patch.lineStyle ?? object.lineStyle,
+      });
+    case 'ink':
+      return refreshPointFrame({
+        ...object,
+        opacity,
+        color: patch.color ?? object.color,
+        width: patch.width ?? object.width,
+      });
   }
 }
 
@@ -250,10 +301,7 @@ export function reshapeObject(
   if (object === undefined || page === undefined) {
     return null;
   }
-  const updated = {
-    ...object,
-    frame: displayToFrame(change(frameToDisplay(object.frame, page)), page),
-  };
+  const updated = withDisplayFrame(object, change(frameToDisplay(object.frame, page)), page);
   return new UpdateObjectsCommand([object], [updated], 'transform', {
     key: `reshape:${id}`,
     at: now,

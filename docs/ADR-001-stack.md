@@ -131,6 +131,14 @@ związana z silnikiem.
   fontu. Linie łamie zawsze Fabric (na ekranie i przy zapisie), więc podziały są identyczne; w obrębie
   linii możliwe są ułamkowe różnice pozycji znaków (kerning).
 
+## Rysunki i kształty (etap 4)
+
+- `StrokeState` w MuPDF.js 1.28.6 ignoruje wzór kreskowania (`dashes`) — sprawdzone: linia wychodzi
+  ciągła. Obejście: linie kreskowane i kropkowane zamieniamy przy zapisie na osobne odcinki
+  (`domain/objects/dashes.ts`); wygląd jest taki sam jak na ekranie.
+- Zakreślacz: grupa przezroczystości z trybem mieszania `Multiply` (`Device.beginGroup`), więc tekst
+  pod spodem pozostaje czytelny i nadal daje się skopiować.
+
 ## Ryzyka i ograniczenia
 
 1. **Rozmiar silnika**: ok. 3,6 MB (brotli) przy pierwszej wizycie. Łagodzimy to ładowaniem
