@@ -1,6 +1,6 @@
 # ADR-002: Edycja istniejącego tekstu na poziomie glifów (etap 5b)
 
-Status: przyjęta, w realizacji (postęp: `docs/PROGRESS-5b.md`).
+Status: przyjęta i zrealizowana w etapie 5b (szczegóły i stan: `docs/PROGRESS-5b.md`).
 Zastępuje podejście z etapu 5 („linia jako string w jednym stylu, zastąpiona obiektem Fabric.js”).
 
 ## Problem
@@ -77,3 +77,22 @@ Tekst PDF edytujemy tam, gdzie żyje: w content streamie strony, na poziomie ope
 - Kerning i ligatury: wstawione znaki dostają szerokości z /Widths bez kerningu (jak w PDF bez
   kerningu); istniejące korekty TJ zostają.
 - Fonty bez /Widths (standardowe 14) — szerokości z metryk MuPDF.
+
+## Realizacja — różnice wobec planu
+
+- Podgląd: zamiast renderu samego fragmentu z tymczasowej kopii strony edycje są nanoszone na
+  otwarty w workerze dokument (który nigdy nie jest zapisywany — zapis zawsze startuje od
+  oryginalnych bajtów). MuPDF renderuje więc całą stronę z naniesionymi zmianami; nowa bitmapa
+  pojawia się 100 ms po ostatniej zmianie, a do tego czasu widać poprzednią. Dzięki temu warstwa
+  tekstu, wyszukiwanie i miniatury też pokazują wynik.
+- Każda zmiana (znak, usunięcie, wklejenie) to osobny krok Cofnij/Ponów; edycje strony są
+  stosowane po kolei od oryginału (z pamięcią pośrednich stanów), więc cofnięcie wszystkiego
+  daje oryginalne bajty, a plik bez zmian jest zapisywany bez ponownego zapisu.
+- Font zastępczy: Noto (TrueType) jest osadzany jako podzbiór; Latin Modern (CFF) w całości
+  (~60 KB na styl), bo podzbiór CFF w MuPDF zawodzi na tych fontach. Przed fontem zastępczym
+  próbowane są inne fonty tej samej linii (np. cyfra przy kursywie matematycznej trafia do fontu
+  prostego, jak w TeX-u).
+- Spacje: pdfTeX nie zapisuje spacji jako znaków — odstęp ≥ 0,3 em czytamy jako spację, a wpisana
+  spacja w foncie bez glifu spacji to odstęp TJ 1/3 em.
+- Nie zrobione: tekst w Form XObjectach nie jest edytowalny; opcjonalny tryb „Akapit
+  z przelewaniem”; łączenie linii akapitu (Enter/Backspace na granicy linii nic nie robią).

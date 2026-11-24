@@ -4,7 +4,7 @@
 
 Twoje pliki nie są nigdzie wysyłane – wszystko dzieje się w przeglądarce na Twoim komputerze.
 
-> Projekt w budowie – etap 5 z 10 (przeglądanie, obiekty, Cofnij/Ponów, zapis, tekst i fonty, zamalowywanie, rysowanie i kształty, edycja istniejącego tekstu). Pełna instrukcja pojawi się po ostatnim etapie.
+> Projekt w budowie – etap 5 z 10 (przeglądanie, obiekty, Cofnij/Ponów, zapis, tekst i fonty, zamalowywanie, rysowanie i kształty, edycja istniejącego tekstu na poziomie glifów — etap 5b). Pełna instrukcja pojawi się po ostatnim etapie.
 
 ## Jak używać
 

@@ -47,7 +47,7 @@ wzory). Commit po każdym działającym kroku.
       Testy: `tests/integration/glyphEditCases.test.ts`.
 
 - [x] Worker i zapis (`infrastructure/mupdf/pageText.ts`, `MupdfEngine.getTextModel/
-  setPageTextEdits`): edycje nanoszone na otwarty dokument (render, warstwa tekstu, szukanie
+setPageTextEdits`): edycje nanoszone na otwarty dokument (render, warstwa tekstu, szukanie
       pokazują wynik), cache prefiksów edycji, fonty zastępcze pobierane przez worker
       (`fonts/…`), zapis: nowe strumienie tylko zmienionych stron, fonty zastępcze jako nowe
       zasoby strony, `subsetFonts` tylko na kopii roboczej; bez zmian = oryginalne bajty.
@@ -71,21 +71,23 @@ wzory). Commit po każdym działającym kroku.
 - [x] Ułamki w kopiowaniu: „(7±5)/4”, „(a+b)/2”; spacje i zasięg jednostek z pozycji pióra
       (pochylony tekst miał zlepione słowa).
 
+- [x] Ramka, kursor i zaznaczenie pochylają się z tekstem (wektor `side`), kursor na wysokości
+      sąsiedniego znaku (wykładnik, licznik).
+- [x] Zrzuty do raportu: `docs/img/etap5b-kierunki.png`, `docs/img/etap5b-wzory.png`
+      (`REPORT_DIR=… npx playwright test e2e/reportShots.spec.ts`).
+- [x] Dokumentacja (ADR-002 „Realizacja”, PLAN, README), commit końcowy etapu 5b.
+
 ## W trakcie
 
-- [ ] Dokumentacja, zrzuty do raportu, commit końcowy.
+- [ ] Nic — etap 5b zgłoszony, czekam na „dalej” (etap 6: adnotacje).
 
-## Do zrobienia (po „dalej”)
+## Nie zrobione / do rozważenia
 
 - [ ] Form XObjecty (tekst w formularzach na razie nie jest edytowalny).
-- [ ] Zapis: przyrostowy (`saveToBuffer('incremental')`, jak w spike'u) albo pełny — decyzja;
-      bez zmian plik oddawany bez zapisu.
-- [ ] Tryb „Akapit z przelewaniem” (opcjonalny) — nie zrobiony.
-- [ ] Testowe PDF-y: LaTeX (pdflatex jest w kontenerze), obroty 0/45/90/180/270, skos, odbicie,
-      WMode 1, /Rotate 90, Type1/TrueType/CID/Type3.
-- [ ] Testy: brak zmian = identyczny content stream i render (0 różnic pikseli) dla każdej linii;
-      regresja wizualna (Playwright); round-trip (MuPDF i pdf.js) + qpdf; Cofnij = plik identyczny.
-- [ ] Raport ze zrzutami przed/po: poziomo, 90°, ukos, wzory.
+- [ ] Tryb „Akapit z przelewaniem” (opcjonalny).
+- [ ] Łączenie i dzielenie linii akapitu w edycji w miejscu (Enter, Backspace na początku linii).
+- Zapis: pełny (`garbage=compact`), nie przyrostowy — przyrostowy zostawiałby stary tekst w pliku.
+  Bez żadnych zmian zapisywane są oryginalne bajty.
 
 ## Notatki techniczne
 

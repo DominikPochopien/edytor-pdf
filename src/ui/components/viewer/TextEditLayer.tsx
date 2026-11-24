@@ -58,9 +58,19 @@ function boundary(line: TextLineView, unit: number): number {
   return units[units.length - 1]?.end ?? 0;
 }
 
+/** Tangent of the slant of a line's glyphs (0 for upright text). */
+function slant(line: TextLineView): number {
+  const across = line.side.x * line.up.x + line.side.y * line.up.y;
+  return across === 0 ? 0 : (line.side.x * line.along.x + line.side.y * line.along.y) / across;
+}
+
 /** The unit boundary of a line nearest to a point (display space). */
 function caretAt(line: TextLineView, p: Point): number {
-  const along = (p.x - line.origin.x) * line.along.x + (p.y - line.origin.y) * line.along.y;
+  const dx = p.x - line.origin.x;
+  const dy = p.y - line.origin.y;
+  // On slanted text, the point is moved along the slant down to the baseline first.
+  const height = dx * line.up.x + dy * line.up.y;
+  const along = dx * line.along.x + dy * line.along.y - height * slant(line);
   let best = 0;
   let distance = Infinity;
   for (let unit = 0; unit <= line.units.length; unit++) {
@@ -75,6 +85,15 @@ function caretAt(line: TextLineView, p: Point): number {
 
 /** Middle of the x-height above the baseline (ems): where a click on a line usually lands. */
 const LINE_CENTER_EM = 0.3;
+
+/** A point inside the start of a line (view coordinates; used to click it in tests). */
+function anchorOf(line: TextLineView, zoom: number): string {
+  const across = line.side.x * line.up.x + line.side.y * line.up.y || 1;
+  const height = (LINE_CENTER_EM * line.em) / across;
+  const x = line.origin.x + line.side.x * height;
+  const y = line.origin.y + line.side.y * height;
+  return `${x * zoom},${y * zoom}`;
+}
 
 /** The line under a point; overlapping boxes (tall radicals) go to the nearest baseline. */
 function lineAt(view: PageTextView, p: Point, lines?: readonly number[]): TextLineView | undefined {
@@ -427,7 +446,7 @@ export function TextEditLayer({ page, zoom }: TextEditLayerProps) {
               data-line={line.index}
               data-text={line.text}
               data-units={line.units.map((u) => u.text).join('')}
-              data-anchor={`${(line.origin.x + line.up.x * LINE_CENTER_EM * line.em) * zoom},${(line.origin.y + line.up.y * LINE_CENTER_EM * line.em) * zoom}`}
+              data-anchor={anchorOf(line, zoom)}
               data-invisible={line.invisible}
               aria-label={t('editText.target', { text: line.text })}
               className={

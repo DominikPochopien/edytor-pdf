@@ -34,6 +34,11 @@ export interface TextLine {
   /** Unit vectors along the line and up from its baseline (user space). */
   readonly along: Vector;
   readonly up: Vector;
+  /**
+   * Direction of the glyphs' vertical strokes: "up" tilted by a skew (slanted text). Frames,
+   * caret and selection are drawn along it, so they lean with the text.
+   */
+  readonly side: Vector;
   /** Size of the main font of the line in user space (1 em). */
   readonly em: number;
   readonly quad: Quad;
@@ -154,21 +159,36 @@ function fits(draft: Draft, glyph: PageGlyph): boolean {
   );
 }
 
+/**
+ * Box from a0 to a1 along the line and from u0 to u1 above the baseline (perpendicular
+ * distances); its sides follow `side` (slanted for skewed text).
+ */
 function quadOf(
   origin: Point,
   along: Vector,
+  side: Vector,
   up: Vector,
   a0: number,
   a1: number,
   u0: number,
   u1: number,
 ): Quad {
+  const k = 1 / (dot(side, up) || 1);
   return [
-    at(origin, along, up, a0, u0),
-    at(origin, along, up, a1, u0),
-    at(origin, along, up, a1, u1),
-    at(origin, along, up, a0, u1),
+    at(origin, along, side, a0, u0 * k),
+    at(origin, along, side, a1, u0 * k),
+    at(origin, along, side, a1, u1 * k),
+    at(origin, along, side, a0, u1 * k),
   ];
+}
+
+/** Unit vector of a glyph's vertical axis, pointing to the same side as `up`. */
+export function glyphSide(glyph: PageGlyph, up: Vector): Vector {
+  const [a, b, c, d] = glyph.matrix;
+  const raw = glyph.vertical ? { x: a, y: b } : { x: c, y: d };
+  const length = Math.hypot(raw.x, raw.y) || 1;
+  const side = { x: raw.x / length, y: raw.y / length };
+  return dot(side, up) < 0 ? { x: -side.x, y: -side.y } : side;
 }
 
 function scriptOf(glyph: PageGlyph, origin: Point, up: Vector, em: number): Script {
@@ -244,6 +264,7 @@ function buildLine(draft: Draft, index: number, rules: readonly PageRule[]): Tex
   );
   const { along, up } = draft;
   const em = glyphAxes(anchor).em;
+  const side = glyphSide(anchor, up);
   const base = anchor.origin;
   // Units span from the glyph origin to its advance (not its box: a slanted or large glyph's
   // box would hide the gaps between words).
@@ -286,6 +307,7 @@ function buildLine(draft: Draft, index: number, rules: readonly PageRule[]): Tex
         quad: quadOf(
           origin,
           along,
+          side,
           up,
           previousEnd,
           start,
@@ -316,10 +338,12 @@ function buildLine(draft: Draft, index: number, rules: readonly PageRule[]): Tex
     origin,
     along,
     up,
+    side,
     em,
     quad: quadOf(
       origin,
       along,
+      side,
       up,
       0,
       a1,
@@ -352,6 +376,7 @@ function groupBlocks(lines: TextLine[]): { lines: TextLine[]; blocks: TextBlock[
         quad: quadOf(
           first.origin,
           first.along,
+          first.side,
           first.up,
           Math.min(...as),
           Math.max(...as),

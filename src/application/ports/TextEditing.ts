@@ -18,6 +18,10 @@ export interface TextUnitView {
   readonly start: number;
   readonly end: number;
   readonly quad: Quad;
+  /** Baseline of the unit above the line's baseline (points; scripts and fractions differ). */
+  readonly baseline: number;
+  /** Font size of the unit (points). */
+  readonly size: number;
   /** Font name from the PDF (subset prefix removed). */
   readonly font: string;
   /** The font is a TeX font (Computer/Latin Modern, AMS). */
@@ -33,6 +37,8 @@ export interface TextLineView {
   readonly origin: Point;
   readonly along: Point;
   readonly up: Point;
+  /** Direction of the glyphs' vertical strokes (tilted for slanted text). */
+  readonly side: Point;
   /** Main font size of the line (points). */
   readonly em: number;
   /** All glyphs are invisible (an OCR layer over a picture). */

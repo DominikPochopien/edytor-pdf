@@ -139,23 +139,10 @@ związana z silnikiem.
 - Zakreślacz: grupa przezroczystości z trybem mieszania `Multiply` (`Device.beginGroup`), więc tekst
   pod spodem pozostaje czytelny i nadal daje się skopiować.
 
-## Edycja istniejącego tekstu (etap 5)
+## Edycja istniejącego tekstu
 
-- Wykrywanie: `toStructuredText` daje linie z pozycją znaków, fontem, rozmiarem i kolorem; linię
-  opisujemy przeważającym fontem/rozmiarem/kolorem i flagą `mixed` (kilka fontów, rozmiarów lub linii
-  bazowych – np. wzory z LaTeX-a).
-- Usuwanie: na kopii dokumentu jedna adnotacja `Redact` na linię, prostokąt zwężony pionowo o 15%,
-  `applyRedaction(0, IMAGE_NONE, LINE_ART_NONE, TEXT_REMOVE)` – usuwa tylko glify, grafika, obrazy,
-  linki i inne adnotacje zostają. Przed decyzją „usuń” sprawdzamy na kopii roboczej, że znaki
-  zniknęły z warstwy tekstu **i** z renderu strony; inaczej (warstwa OCR na skanie, tekst jako
-  grafika) zostaje zakrycie prostokątem w kolorze tła odczytanym z wyrenderowanej strony.
-- Fonty: plik fontu z PDF (FontFile2 lub OpenType w FontFile3) jest używany tylko wtedy, gdy ma
-  drukowalne ASCII, polskie litery i wszystkie znaki edytowanej linii; podzbiory (typowe dla LaTeX-a)
-  i Type 1/CFF dostają font zastępczy z `domain/fonts/matchFont.ts` (LM/CM → Latin Modern, Times → Noto
-  Serif, Arial/Helvetica/Calibri → Noto Sans itd.). Wpisanie znaku, którego font osadzony nie ma,
-  przełącza tekst na font zastępczy.
-- Na ekranie oryginał zasłaniają prostokąty w kolorze tła (bitmapa strony wciąż go zawiera); nowy tekst
-  to zwykły `TextObject`, więc działa Cofnij/Ponów, zmiana fontu, rozmiaru i koloru.
+Podejście z etapu 5 (zastępowanie linii obiektem z jednym stylem) zostało zastąpione edycją na
+poziomie glifów — opis i uzasadnienie w `docs/ADR-002-text-editing.md`.
 
 ## Ryzyka i ograniczenia
 

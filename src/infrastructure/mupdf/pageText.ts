@@ -10,7 +10,13 @@ import type {
   PageState,
   PdfFontData,
 } from '../../domain/pdf-text';
-import { analysePage, planLineEdit, texFamily, unitsToText } from '../../domain/pdf-text';
+import {
+  analysePage,
+  glyphAxes,
+  planLineEdit,
+  texFamily,
+  unitsToText,
+} from '../../domain/pdf-text';
 import type { PageTextView, TextEditOutcome, TextLineView } from '../../application/ports';
 import type { FontFileSource } from './fallbackFonts';
 import { BundledFallbacks, compactFontProgram } from './fallbackFonts';
@@ -390,6 +396,7 @@ export class TextEditStore {
       origin: point(line.origin),
       along: vector(line.along),
       up: vector(line.up),
+      side: vector(line.side),
       em: line.em,
       invisible: line.invisible,
       text: unitsToText(line.units),
@@ -406,6 +413,12 @@ export class TextEditStore {
           start: unit.start,
           end: unit.end,
           quad: unit.quad.map(point) as unknown as TextLineView['quad'],
+          baseline:
+            glyph === undefined
+              ? 0
+              : (glyph.origin.x - line.origin.x) * line.up.x +
+                (glyph.origin.y - line.origin.y) * line.up.y,
+          size: glyph === undefined ? line.em : glyphAxes(glyph).em,
           font: cleanName(font),
           tex: font === null ? false : texFamily(font.baseFont) !== null,
           fallback: glyph !== undefined && session.fallbacks.byResource(glyph.font) !== null,

@@ -76,14 +76,13 @@ UI (React) → hooki → use-case (application) → port (interfejs)
    i MuPDF; pióro z wygładzaniem (Chaikin) i grubością zależną od nacisku (obrys jako wielokąt),
    zakreślacz w trybie „multiply”, gumka do własnych rysunków, Shift (45°, kwadrat, koło), linie
    przyciągania (`domain/geometry/snapping.ts`), ustawienia narzędzi w panelu.
-5. **Edycja istniejącego tekstu** – narzędzie „Edytuj tekst z PDF” (X): linie i akapity z MuPDF
-   (`infrastructure/mupdf/textInspection.ts` → `EditableBlock`), kliknięcie tworzy `TextObject`
-   z opisem `replaces` (`application/use-cases/textReplacement.ts`): ta sama linia bazowa, rozmiar,
-   kolor, interlinia i wyrównanie akapitu; przy zapisie oryginał jest usuwany adnotacją Redact
-   (tylko tekst, bez czarnych pól), a gdy się nie da (np. warstwa OCR skanu) – zakrywany
-   prostokątem w kolorze tła; font osadzony jest używany tylko, gdy ma wszystkie potrzebne znaki,
-   w przeciwnym razie `matchFont` dobiera podobny font dołączony; panel właściwości mówi, co się
-   stało.
+5. **Edycja istniejącego tekstu (5b, ADR-002)** – narzędzie „Edytuj tekst PDF” (X): edycja
+   w miejscu na poziomie glifów. Własny parser content streamu (`domain/pdf-content`), model glifów,
+   linii i akapitów (`domain/pdf-text`), minimalne łatki strumienia (tylko zmienione stringi,
+   przesunięcie segmentu, kreski ułamków i pierwiastków), font zastępczy tylko dla brakujących
+   znaków, wszystkie kierunki (obroty, skos, odbicie, WMode 1, /Rotate). Edytor: kursor przy
+   klikniętym znaku, zaznaczanie, x²/x₂, symbole, kopiowanie Unicode, Cofnij per zmiana; podgląd =
+   render silnika. Skan z warstwą OCR: zakrycie i nowy tekst (stary mechanizm, z ostrzeżeniem).
 6. Adnotacje.
 7. Obrazy.
 8. Operacje na stronach, łączenie i dzielenie.
