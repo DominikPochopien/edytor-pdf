@@ -188,8 +188,12 @@ export function codeFor(
       }
     }
   }
+  // A code already drawn in the document certainly has its glyph.
   const usable = candidates.filter(
-    (code) => unicodeOf(font, code) === char && hasGlyph(font, code) && hasWidth(font, code),
+    (code) =>
+      unicodeOf(font, code) === char &&
+      (usedCodes.has(code) || hasGlyph(font, code)) &&
+      hasWidth(font, code),
   );
   return usable.find((code) => usedCodes.has(code)) ?? usable[0] ?? null;
 }

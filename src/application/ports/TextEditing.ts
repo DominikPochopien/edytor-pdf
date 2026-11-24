@@ -12,6 +12,8 @@ export interface TextUnitView {
   /** A glyph without known meaning: kept as it is, can be deleted but is never guessed. */
   readonly atomic: boolean;
   readonly script: Script;
+  /** Part of a stacked fraction (copied as (numerator)/(denominator)), or null. */
+  readonly fraction: { readonly id: number; readonly part: 'numerator' | 'denominator' } | null;
   /** Distance along the line (points) where the unit starts and ends. */
   readonly start: number;
   readonly end: number;

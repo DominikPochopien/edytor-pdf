@@ -24,6 +24,8 @@ interface TextRun {
   readonly size?: number;
   /** Invisible text (render mode 3), like the OCR layer of a scan. */
   readonly invisible?: boolean;
+  /** Linear part of the text matrix (rotation, skew, mirror); default upright. */
+  readonly matrix?: readonly [number, number, number, number];
 }
 
 /** Builds a document whose pages contain the given text runs (PDF coordinates, Y up). */
@@ -68,7 +70,8 @@ class PdfBuilder {
         .padStart(4, '0');
     }
     const mode = run.invisible === true ? '3 Tr ' : '';
-    return `BT ${mode}/F1 ${run.size ?? 14} Tf 1 0 0 1 ${run.x} ${run.y} Tm <${hex}> Tj ET`;
+    const [a, b, c, d] = run.matrix ?? [1, 0, 0, 1];
+    return `BT ${mode}/F1 ${run.size ?? 14} Tf ${a} ${b} ${c} ${d} ${run.x} ${run.y} Tm <${hex}> Tj ET`;
   }
 }
 
@@ -182,4 +185,86 @@ export function annotatedPdf(): Uint8Array {
   note.setContents('Notatka recenzenta');
   note.update();
   return builder.save();
+}
+
+const DEGREE = Math.PI / 180;
+
+function rotation(degrees: number): [number, number, number, number] {
+  const c = Math.round(Math.cos(degrees * DEGREE) * 1e6) / 1e6;
+  const s = Math.round(Math.sin(degrees * DEGREE) * 1e6) / 1e6;
+  return [c, s, -s, c];
+}
+
+/** Text under 0°, 45°, 90°, 180° and 270°, skewed and mirrored (text matrix, CID font). */
+export const DIRECTION_LINES = [
+  { text: 'Kierunek 0 stopni: zażółć', x: 60, y: 780, matrix: rotation(0) },
+  { text: 'Ukos 45 stopni 49', x: 120, y: 420, matrix: rotation(45) },
+  { text: 'Pionowo 90 stopni', x: 520, y: 300, matrix: rotation(90) },
+  { text: 'Odwrotnie 180 stopni', x: 400, y: 260, matrix: rotation(180) },
+  { text: 'Obrót 270 stopni', x: 80, y: 700, matrix: rotation(270) },
+  { text: 'Pochylony tekst 2024', x: 200, y: 160, matrix: [1, 0, 0.4, 1] as const },
+  { text: 'Odbity tekst lustrzany', x: 400, y: 100, matrix: [-1, 0, 0, 1] as const },
+] as const;
+
+export function directionsPdf(): Uint8Array {
+  return new PdfBuilder().addPage(DIRECTION_LINES.map((line) => ({ ...line, size: 16 }))).save();
+}
+
+/** A page with /Rotate 90 (the text is upright in PDF space). */
+export function rotatedPagePdf(): Uint8Array {
+  return new PdfBuilder()
+    .addPage([{ text: 'Strona z Rotate 90: wynik 49', x: 72, y: 500 }], { rotate: 90 })
+    .save();
+}
+
+/** Vertical writing (WMode 1): the CID font with Identity-V. */
+export function verticalPdf(): Uint8Array {
+  const builder = new PdfBuilder().addPage([{ text: 'PIONOWO 123', x: 300, y: 700, size: 20 }]);
+  const font = builder.doc.findPage(0).getInheritable('Resources').get('Font').get('F1').resolve();
+  font.put('Encoding', builder.doc.newName('Identity-V'));
+  return builder.save();
+}
+
+/** A Type 3 font whose glyphs ("a", "b", "c") are drawn boxes of different widths. */
+export function type3Pdf(): Uint8Array {
+  const doc = new mupdf.PDFDocument();
+  const proc = (width: number): mupdf.PDFObject =>
+    doc.addStream(`${width} 0 0 0 ${width} 700 d1 0 0 ${width - 50} 700 re f`, {});
+  const font = doc.addObject({
+    Type: doc.newName('Font'),
+    Subtype: doc.newName('Type3'),
+    FontBBox: [0, 0, 900, 700],
+    FontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+    CharProcs: { a: proc(500), b: proc(700), c: proc(900) },
+    Encoding: {
+      Type: doc.newName('Encoding'),
+      Differences: [97, doc.newName('a'), doc.newName('b'), doc.newName('c')],
+    },
+    FirstChar: 97,
+    LastChar: 99,
+    Widths: [500, 700, 900],
+    Resources: {},
+  });
+  const page = doc.addPage(
+    A4,
+    0,
+    doc.addObject({ Font: { T3: font } }),
+    'BT /T3 20 Tf 72 700 Td (abcab ca) Tj ET',
+  );
+  doc.insertPage(-1, page);
+  return doc.saveToBuffer('compress').asUint8Array().slice();
+}
+
+/** A simple TrueType font (WinAnsi encoding) with an embedded program. */
+export function trueTypePdf(): Uint8Array {
+  const doc = new mupdf.PDFDocument();
+  const ttf = doc.addSimpleFont(new mupdf.Font('NotoSans', readFileSync(FONT_PATH)), 'Latin');
+  const page = doc.addPage(
+    A4,
+    0,
+    doc.addObject({ Font: { TT: ttf } }),
+    'BT /TT 18 Tf 72 700 Td (Simple TrueType 49 text) Tj ET',
+  );
+  doc.insertPage(-1, page);
+  return doc.saveToBuffer('compress').asUint8Array().slice();
 }

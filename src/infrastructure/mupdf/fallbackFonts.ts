@@ -12,6 +12,9 @@ const TWO_BYTES = 2;
 const TAG_LENGTH = 4;
 const MAX_GLYPH_ID = 0xffff;
 const RESOURCE_PREFIX = 'EdF';
+const VERTICAL = '|vertical';
+const VERTICAL_ORIGIN = 880;
+const VERTICAL_ADVANCE = -1000;
 /** Selection box of fallback glyphs (glyph space): typical Latin ascent and descent. */
 const FALLBACK_ASCENT = 800;
 const FALLBACK_DESCENT = -200;
@@ -87,7 +90,7 @@ export class BundledFallbacks implements FallbackProvider {
     const codePoint = char.codePointAt(0) ?? 0;
     for (const family of fallbackFamilies(original)) {
       const key = `${family}:${style(original)}`;
-      const entry = this.load(key);
+      const entry = this.load(key, original.vertical);
       if (entry === null) {
         continue;
       }
@@ -105,6 +108,7 @@ export class BundledFallbacks implements FallbackProvider {
 
   /** Fonts that were used, with the glyph IDs written. */
   used(): { resource: string; key: string; program: Uint8Array; codes: number[] }[] {
+    // (kept for diagnostics; pageText embeds what the content really uses)
     return [...this.loaded.values()]
       .filter((entry) => entry.codes.size > 0)
       .map((entry) => ({
@@ -123,8 +127,8 @@ export class BundledFallbacks implements FallbackProvider {
     this.byName.clear();
   }
 
-  private load(key: string): Loaded | null {
-    const cached = this.loaded.get(key);
+  private load(key: string, vertical: boolean): Loaded | null {
+    const cached = this.loaded.get(vertical ? `${key}${VERTICAL}` : key);
     if (cached !== undefined) {
       return cached;
     }
@@ -149,8 +153,13 @@ export class BundledFallbacks implements FallbackProvider {
       widths,
       defaultWidth: 0,
       cids: 'identity',
-      vertical: false,
-      verticalMetrics: { defaultVy: 0, defaultW1: 0, byCid: new Map() },
+      // Vertical text gets a vertical (Identity-V) copy of the font, with the default metrics.
+      vertical,
+      verticalMetrics: {
+        defaultVy: VERTICAL_ORIGIN,
+        defaultW1: VERTICAL_ADVANCE,
+        byCid: new Map(),
+      },
       toUnicode,
       encoding: null,
       programGlyphs: null,
@@ -166,6 +175,7 @@ export class BundledFallbacks implements FallbackProvider {
     const fallback: FallbackFont = {
       resource,
       key,
+      vertical,
       data,
       encode: (char) => {
         const gid = font.encodeCharacter(char.codePointAt(0) ?? 0);
@@ -179,7 +189,7 @@ export class BundledFallbacks implements FallbackProvider {
       },
     };
     const entry = { fallback, font, codes };
-    this.loaded.set(key, entry);
+    this.loaded.set(vertical ? `${key}${VERTICAL}` : key, entry);
     this.byName.set(resource, entry);
     return entry;
   }

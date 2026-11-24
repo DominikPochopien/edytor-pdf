@@ -10,7 +10,7 @@ import {
   parseContent,
 } from '../pdf-content';
 import type { PdfFontData } from './font';
-import { codeBytes, codeFor, glyphWidth, SPACE_CODE } from './font';
+import { codeBytes, codeFor, glyphWidth, SPACE_CODE, verticalMetrics } from './font';
 import type { FontLookup, PageGlyph, PageRule, PageText } from './interpreter';
 import { interpretText } from './interpreter';
 import { texFamily } from './glyphNames';
@@ -35,6 +35,8 @@ export interface FallbackFont {
   readonly resource: string;
   /** Bundled font file, e.g. "latin-modern:italic". */
   readonly key: string;
+  /** Written vertically (Identity-V), for text in writing mode 1. */
+  readonly vertical: boolean;
   readonly data: PdfFontData;
   /** Glyph code (Identity-H: glyph ID) of a character, or null when even this font lacks it. */
   encode(char: string): number | null;
@@ -79,6 +81,8 @@ const RULE_LEVEL_TOLERANCE_EM = 0.05;
 const RADICAL_GAP_EM = 0.3;
 const PARALLEL = 0.999;
 const MAX_FIX_ITERATIONS = 96;
+/** Decimals of positions in diagnostics. */
+const DETAIL_DIGITS = 3;
 /** Width of a typed space in fonts without a space glyph (TeX fonts): 1/3 em, as TeX uses. */
 const SPACE_EM = 0.333;
 /** Script positions and sizes (TeX: sup1 ≈ 0.41 em, sub1 ≈ 0.15 em, script size ≈ 0.7). */
@@ -457,10 +461,15 @@ function moveRule(
   ]);
 }
 
+/** Advance of a code along the line (text space units of the run's text matrix). */
 function textStep(font: PdfFontData, code: number, glyph: PageGlyph, size: number): number {
-  const spacing =
-    glyph.charSpacing +
-    (code === SPACE_CODE && font.codespace.every((r) => r.length === 1) ? glyph.wordSpacing : 0);
+  const singleByte = font.codespace.every((r) => r.length === 1);
+  const spacing = glyph.charSpacing + (code === SPACE_CODE && singleByte ? glyph.wordSpacing : 0);
+  if (font.vertical) {
+    // Vertical writing: the pen moves down by w1 (negative) plus the spacing.
+    const [w1] = verticalMetrics(font, code);
+    return -(w1 * font.fontMatrix[3] * size + spacing);
+  }
   return (glyphWidth(font, code) * font.fontMatrix[0] * size + spacing) * glyph.horizontalScale;
 }
 
@@ -787,6 +796,7 @@ export function planLineEdit(
     return { x: glyph.origin.x + line.along.x * shift, y: glyph.origin.y + line.along.y * shift };
   };
 
+  let lastMismatch = '';
   for (let iteration = 0; iteration < MAX_FIX_ITERATIONS; iteration++) {
     const folded = new Map<string, number>();
     const plans: ElementPlan[] = [];
@@ -894,6 +904,7 @@ export function planLineEdit(
       return { ok: false, reason: 'not-converged', detail: 'glyph lost' };
     }
     const error = sub(desired(mismatch), now.origin);
+    lastMismatch = `glyph ${mismatch.index} off by ${error.x.toFixed(DETAIL_DIGITS)},${error.y.toFixed(DETAIL_DIGITS)}`;
     const positioning =
       mismatch.source.positionedBy === null
         ? undefined
@@ -933,7 +944,7 @@ export function planLineEdit(
       );
     }
   }
-  return { ok: false, reason: 'not-converged', detail: `${MAX_FIX_ITERATIONS} iterations` };
+  return { ok: false, reason: 'not-converged', detail: lastMismatch };
 }
 
 /** Parses and analyses a content stream. */

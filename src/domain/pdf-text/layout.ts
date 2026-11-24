@@ -1,5 +1,5 @@
 import type { Point } from '../geometry';
-import type { PageGlyph, PageText } from './interpreter';
+import type { PageGlyph, PageRule, PageText } from './interpreter';
 
 export interface Vector {
   readonly x: number;
@@ -18,6 +18,8 @@ export interface LineUnit {
   readonly text: string;
   readonly atomic: boolean;
   readonly script: Script;
+  /** Part of a stacked fraction (numerator over a bar, denominator under it), or null. */
+  readonly fraction: { readonly id: number; readonly part: 'numerator' | 'denominator' } | null;
   /** Distance along the line (user space) where the unit starts and ends. */
   readonly start: number;
   readonly end: number;
@@ -82,6 +84,9 @@ const INVISIBLE = 3;
 const CLIP_ONLY = 7;
 const INVISIBLE_MODES = new Set([INVISIBLE, CLIP_ONLY]);
 const SIZE_EPSILON = 1e-6;
+/** Fraction bars: at least this long (ems); glyphs this close to the bar (ems) count as touching. */
+const FRACTION_MIN_EM = 0.3;
+const RULE_TOLERANCE_EM = 0.05;
 
 const dot = (a: Vector, b: Vector): number => a.x * b.x + a.y * b.y;
 const sub = (a: Point, b: Point): Vector => ({ x: a.x - b.x, y: a.y - b.y });
@@ -178,7 +183,61 @@ function scriptOf(glyph: PageGlyph, origin: Point, up: Vector, em: number): Scri
   return offset < -SUBSCRIPT_DROP_EM * em ? 'subscript' : 'baseline';
 }
 
-function buildLine(draft: Draft, index: number): TextLine {
+interface FractionPart {
+  readonly id: number;
+  readonly part: 'numerator' | 'denominator';
+}
+
+/** Glyphs above and below bars of the line that have text on both sides (stacked fractions). */
+function fractionParts(
+  glyphs: readonly PageGlyph[],
+  rules: readonly PageRule[],
+  base: Point,
+  along: Vector,
+  up: Vector,
+  em: number,
+): Map<number, FractionPart> {
+  const parts = new Map<number, FractionPart>();
+  rules.forEach((rule, id) => {
+    const direction = sub(rule.to, rule.from);
+    const length = Math.hypot(direction.x, direction.y);
+    if (length < FRACTION_MIN_EM * em || Math.abs(dot(direction, along)) / length < PARALLEL) {
+      return;
+    }
+    const ends = [rule.from, rule.to].map((p) => dot(sub(p, base), along));
+    const a0 = Math.min(...ends);
+    const a1 = Math.max(...ends);
+    const level = (dot(sub(rule.from, base), up) + dot(sub(rule.to, base), up)) / 2;
+    if (level < -BAND_BELOW_EM * em || level > BAND_ABOVE_EM * em) {
+      return;
+    }
+    const above: number[] = [];
+    const below: number[] = [];
+    for (const glyph of glyphs) {
+      const us = glyph.quad.map((p) => dot(sub(p, base), up));
+      const as = glyph.quad.map((p) => dot(sub(p, base), along));
+      const middle = (Math.min(...as) + Math.max(...as)) / 2;
+      if (middle < a0 || middle > a1) {
+        continue;
+      }
+      if (glyph.unicode === '√') {
+        return;
+      }
+      if (Math.min(...us) >= level - RULE_TOLERANCE_EM * em) {
+        above.push(glyph.index);
+      } else if (Math.max(...us) <= level + RULE_TOLERANCE_EM * em) {
+        below.push(glyph.index);
+      }
+    }
+    if (above.length > 0 && below.length > 0) {
+      above.forEach((g) => parts.set(g, { id, part: 'numerator' }));
+      below.forEach((g) => parts.set(g, { id, part: 'denominator' }));
+    }
+  });
+  return parts;
+}
+
+function buildLine(draft: Draft, index: number, rules: readonly PageRule[]): TextLine {
   // The main baseline is the one of the largest glyph.
   const anchor = draft.glyphs.reduce((best, g) =>
     glyphAxes(g).em > glyphAxes(best).em + SIZE_EPSILON ? g : best,
@@ -186,20 +245,14 @@ function buildLine(draft: Draft, index: number): TextLine {
   const { along, up } = draft;
   const em = glyphAxes(anchor).em;
   const base = anchor.origin;
+  // Units span from the glyph origin to its advance (not its box: a slanted or large glyph's
+  // box would hide the gaps between words).
   const measured = draft.glyphs.map((glyph) => {
-    const [start, end] = extentAlong(glyph, base, along);
-    const advanceEnd = dot(
-      sub({ x: glyph.origin.x + glyph.advance.x, y: glyph.origin.y + glyph.advance.y }, base),
-      along,
-    );
     const originAlong = dot(sub(glyph.origin, base), along);
-    return {
-      glyph,
-      start: Math.min(start, originAlong),
-      end: Math.max(advanceEnd, originAlong),
-      boxEnd: end,
-    };
+    const advance = Math.max(0, dot(glyph.advance, along));
+    return { glyph, start: originAlong, end: originAlong + advance };
   });
+  const fractions = fractionParts(draft.glyphs, rules, base, along, up, em);
   // Reading order: the order of the stream, unless text on the main baseline goes backwards.
   const mainLevel = measured.filter(
     (m) => Math.abs(dot(sub(m.glyph.origin, base), up)) < SUPERSCRIPT_RISE_EM * em,
@@ -227,6 +280,7 @@ function buildLine(draft: Draft, index: number): TextLine {
         text: ' ',
         atomic: false,
         script: 'baseline',
+        fraction: null,
         start: previousEnd,
         end: start,
         quad: quadOf(
@@ -246,7 +300,8 @@ function buildLine(draft: Draft, index: number): TextLine {
       glyph: m.glyph.index,
       text: unicode === null || unicode === '' ? OBJECT_REPLACEMENT : unicode,
       atomic: unicode === null || unicode === '',
-      script: scriptOf(m.glyph, base, up, em),
+      script: fractions.has(m.glyph.index) ? 'baseline' : scriptOf(m.glyph, base, up, em),
+      fraction: fractions.get(m.glyph.index) ?? null,
       start,
       end,
       quad: m.glyph.quad,
@@ -373,7 +428,7 @@ export function layoutText(text: PageText): TextLayout {
       a1,
     });
   }
-  return groupBlocks(drafts.map((draft, i) => buildLine(draft, i)));
+  return groupBlocks(drafts.map((draft, i) => buildLine(draft, i, text.rules)));
 }
 
 const SUPERSCRIPTS: Readonly<Record<string, string>> = {
@@ -435,29 +490,60 @@ const ROOTS: Readonly<Record<string, string>> = { '3': '∛', '4': '∜' };
  * glyphs are left out.
  */
 export function unitsToText(
-  units: readonly Pick<LineUnit, 'text' | 'atomic' | 'script'>[],
+  units: readonly (Pick<LineUnit, 'text' | 'atomic' | 'script'> & {
+    readonly fraction?: LineUnit['fraction'];
+  })[],
 ): string {
+  const plain = (list: typeof units): string => {
+    let text = '';
+    list.forEach((unit, i) => {
+      if (unit.atomic) {
+        return;
+      }
+      const next = list[i + 1];
+      if (unit.script === 'superscript' && next?.text === '√' && ROOTS[unit.text] !== undefined) {
+        return;
+      }
+      if (unit.text === '√') {
+        const previous = list[i - 1];
+        text += previous?.script === 'superscript' ? (ROOTS[previous.text] ?? '√') : '√';
+        return;
+      }
+      const table =
+        unit.script === 'superscript'
+          ? SUPERSCRIPTS
+          : unit.script === 'subscript'
+            ? SUBSCRIPTS
+            : null;
+      text += table === null ? unit.text : Array.from(unit.text, (c) => table[c] ?? c).join('');
+    });
+    return text;
+  };
+  const group = (text: string): string =>
+    Array.from(text.trim()).length > 1 ? `(${text.trim()})` : text.trim();
   let text = '';
-  units.forEach((unit, i) => {
-    if (unit.atomic) {
-      return;
+  let i = 0;
+  while (i < units.length) {
+    const fraction = units[i]?.fraction ?? null;
+    if (fraction === null) {
+      let j = i;
+      while (j < units.length && (units[j]?.fraction ?? null) === null) {
+        j++;
+      }
+      text += plain(units.slice(i, j));
+      i = j;
+      continue;
     }
-    const next = units[i + 1];
-    if (unit.script === 'superscript' && next?.text === '√' && ROOTS[unit.text] !== undefined) {
-      return;
+    // A stacked fraction is copied as (numerator)/(denominator).
+    let j = i;
+    while (j < units.length && units[j]?.fraction?.id === fraction.id) {
+      j++;
     }
-    if (unit.text === '√') {
-      const previous = units[i - 1];
-      text += previous?.script === 'superscript' ? (ROOTS[previous.text] ?? '√') : '√';
-      return;
-    }
-    const table =
-      unit.script === 'superscript'
-        ? SUPERSCRIPTS
-        : unit.script === 'subscript'
-          ? SUBSCRIPTS
-          : null;
-    text += table === null ? unit.text : Array.from(unit.text, (c) => table[c] ?? c).join('');
-  });
+    const members = units.slice(i, j);
+    const numerator = plain(members.filter((u) => u.fraction?.part === 'numerator'));
+    const denominator = plain(members.filter((u) => u.fraction?.part === 'denominator'));
+    text += `${group(numerator)}/${group(denominator)}`;
+    i = j;
+  }
   return text;
 }

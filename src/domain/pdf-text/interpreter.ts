@@ -400,7 +400,13 @@ class Interpreter {
           x: 0,
           y: 0,
         });
-        const next = applyToPoint(multiply(multiply(params, nextMatrix), this.state.ctm), {
+        // The advance is measured between pen positions (a vertical glyph is drawn displaced
+        // from the pen by its position vector, the pen itself moves by w1).
+        const pen = applyToPoint(multiply(multiply(params, textMatrix), this.state.ctm), {
+          x: 0,
+          y: 0,
+        });
+        const nextPen = applyToPoint(multiply(multiply(params, nextMatrix), this.state.ctm), {
           x: 0,
           y: 0,
         });
@@ -417,7 +423,7 @@ class Interpreter {
           textMatrix,
           ctm: this.state.ctm,
           origin,
-          advance: { x: next.x - origin.x, y: next.y - origin.y },
+          advance: { x: nextPen.x - pen.x, y: nextPen.y - pen.y },
           quad: [
             applyToPoint(boxMatrix, { x: 0, y: descent }),
             applyToPoint(boxMatrix, { x: width, y: descent }),

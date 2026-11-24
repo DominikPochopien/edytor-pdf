@@ -1,0 +1,35 @@
+% Plik testowy edycji tekstu w różnych kierunkach (etap 5b).
+% Kompilacja: pdflatex kierunki.tex  (wynik kierunki.pdf jest w repozytorium)
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[utf8]{inputenc}
+\usepackage[polish]{babel}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage[a4paper,margin=2cm]{geometry}
+\pagestyle{empty}
+\pdfcompresslevel=9
+\pdfinfoomitdate=1
+\pdftrailerid{}
+\begin{document}
+Poziomo: zażółć gęślą jaźń, wynik $x^2+y_1=\frac{a+b}{2}$ oraz $\sqrt{54}$.
+
+\vspace{3cm}
+\hspace*{2cm}\rotatebox{45}{Ukos 45 stopni: liczba 49 i $b^2-4ac$}
+
+\vspace{1cm}
+\hspace*{2cm}\rotatebox{90}{Pionowo 90: tekst 123}\hspace{2cm}%
+\rotatebox{180}{Do góry nogami 180}\hspace{2cm}%
+\rotatebox{270}{Obrót 270: abc}
+
+\vspace{1.5cm}
+\pdfsave\pdfsetmatrix{1 0 0.4 1}\rlap{Pochylony tekst 2024 ąę}\pdfrestore
+
+\vspace{1cm}
+\reflectbox{Odbity tekst lustrzany}
+
+\newpage
+\pdfpageattr{/Rotate 90}
+Strona z atrybutem Rotate 90: wynik $49+1=50$ i zażółć.
+\end{document}

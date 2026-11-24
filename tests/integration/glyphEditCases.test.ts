@@ -72,7 +72,7 @@ describe('editing text of the exam sheet in place', () => {
       return [glyphEdit(s, i + 1, i + 2, '15')];
     });
     expect(result.results[0]).toMatchObject({ ok: true });
-    expect(lines.some((l) => l.includes('x₁,₂ = 7±154'))).toBe(true);
+    expect(lines.some((l) => l.includes('x₁,₂ = (7±15)/4'))).toBe(true);
   });
 
   it('applies many edits one after another and comes back to the original when all are undone', () => {

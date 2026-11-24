@@ -116,8 +116,11 @@ export class TextEditStore {
     }
   }
 
+  /** Whether the page's content differs from the original (no-op edits do not count). */
   hasEdits(pageIndex: number): boolean {
-    return (this.sessions.get(pageIndex)?.steps.length ?? 0) > 0;
+    const session = this.sessions.get(pageIndex);
+    const last = session?.steps.at(-1);
+    return session !== undefined && last !== undefined && last.bytes !== session.joined;
   }
 
   /** Applies the page's edits (reusing the states of a common prefix) and updates `doc`. */
@@ -175,7 +178,7 @@ export class TextEditStore {
    */
   writeInto(doc: Mupdf.PDFDocument, pageIndex: number): void {
     const session = this.sessions.get(pageIndex);
-    if (session !== undefined && session.steps.length > 0) {
+    if (session !== undefined && this.hasEdits(pageIndex)) {
       this.write(doc, session, true);
     }
   }
@@ -314,6 +317,7 @@ export class TextEditStore {
         this.fontObject(
           doc,
           fallback.key,
+          fallback.vertical,
           [...codes].sort((a, b) => a - b),
           fresh,
         ),
@@ -327,10 +331,11 @@ export class TextEditStore {
   private fontObject(
     doc: Mupdf.PDFDocument,
     key: string,
+    vertical: boolean,
     codes: readonly number[],
     fresh: boolean,
   ): Mupdf.PDFObject {
-    const cacheKey = `${key}|${codes.join(',')}`;
+    const cacheKey = `${key}|${vertical ? 'v' : 'h'}|${codes.join(',')}`;
     const cached = fresh ? undefined : this.fontObjects.get(cacheKey);
     if (cached !== undefined) {
       return cached;
@@ -343,6 +348,9 @@ export class TextEditStore {
     const scratch = new this.mupdf.PDFDocument();
     try {
       const reference = scratch.addFont(font);
+      if (vertical) {
+        reference.put('Encoding', scratch.newName('Identity-V'));
+      }
       const hex = codes.map((c) => c.toString(HEX_RADIX).padStart(HEX_DIGITS, '0')).join('');
       const page = scratch.addPage(
         [0, 0, 1, 1],
@@ -394,6 +402,7 @@ export class TextEditStore {
           text: unit.text,
           atomic: unit.atomic,
           script: unit.script,
+          fraction: unit.fraction,
           start: unit.start,
           end: unit.end,
           quad: unit.quad.map(point) as unknown as TextLineView['quad'],

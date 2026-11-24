@@ -47,7 +47,7 @@ wzory). Commit po każdym działającym kroku.
       Testy: `tests/integration/glyphEditCases.test.ts`.
 
 - [x] Worker i zapis (`infrastructure/mupdf/pageText.ts`, `MupdfEngine.getTextModel/
-    setPageTextEdits`): edycje nanoszone na otwarty dokument (render, warstwa tekstu, szukanie
+  setPageTextEdits`): edycje nanoszone na otwarty dokument (render, warstwa tekstu, szukanie
       pokazują wynik), cache prefiksów edycji, fonty zastępcze pobierane przez worker
       (`fonts/…`), zapis: nowe strumienie tylko zmienionych stron, fonty zastępcze jako nowe
       zasoby strony, `subsetFonts` tylko na kopii roboczej; bez zmian = oryginalne bajty.
@@ -61,10 +61,19 @@ wzory). Commit po każdym działającym kroku.
       4 przypadki z arkusza + regresja pikseli + Cofnij = identyczny plik, kopiowanie, x², polskie
       litery, skan).
 
+- [x] Pliki testowe: `tests/fixtures/latex/kierunki.tex/.pdf` (pdfTeX: 0°, 45°, 90°, 180°, 270°,
+      skos `\pdfsetmatrix`, odbicie `\reflectbox`, strona z /Rotate 90, wzory), w `pdfFactory.ts`:
+      kierunki przez macierz tekstu (CID), /Rotate 90, WMode 1 (Identity-V), Type 3, TrueType,
+      standardowy Helvetica. Test `tests/integration/textDirections.test.ts`: dla każdej linii
+      każdego pliku — brak zmian = identyczny plik, zmiana znaku = poprawny tekst, piksele tylko
+      w obrębie linii, qpdf OK, Cofnij = identyczny plik; przesunięcie wzdłuż 45°; font zastępczy
+      pionowy; odczyt przez pdf.js (`pdfjs-dist`, dev).
+- [x] Ułamki w kopiowaniu: „(7±5)/4”, „(a+b)/2”; spacje i zasięg jednostek z pozycji pióra
+      (pochylony tekst miał zlepione słowa).
+
 ## W trakcie
 
-- [ ] Pliki testowe (LaTeX: obroty/skos/odbicie, /Rotate 90, WMode 1, Type3, TrueType) i testy
-      kierunków, round-trip pdf.js.
+- [ ] Dokumentacja, zrzuty do raportu, commit końcowy.
 
 ## Do zrobienia (po „dalej”)
 

@@ -37,8 +37,8 @@ const BASE_ENCODINGS: readonly BaseEncodingName[] = [
   'MacExpertEncoding',
 ];
 
-function numberArray(object: Mupdf.PDFObject): number[] {
-  if (!object.isArray()) {
+function numberArray(object: Mupdf.PDFObject | null): number[] {
+  if (!object?.isArray()) {
     return [];
   }
   return Array.from({ length: object.length }, (_, i) => {
@@ -47,8 +47,8 @@ function numberArray(object: Mupdf.PDFObject): number[] {
   });
 }
 
-function numberOr(object: Mupdf.PDFObject, fallback: number): number {
-  return object.isNumber() ? object.asNumber() : fallback;
+function numberOr(object: Mupdf.PDFObject | null, fallback: number): number {
+  return object?.isNumber() === true ? object.asNumber() : fallback;
 }
 
 function kindOf(subtype: string): PdfFontKind | null {
@@ -72,9 +72,9 @@ function resolved(object: Mupdf.PDFObject): Mupdf.PDFObject {
   return object.isIndirect() ? object.resolve() : object;
 }
 
-function readStream(object: Mupdf.PDFObject): Uint8Array | null {
+function readStream(object: Mupdf.PDFObject | null): Uint8Array | null {
   // isStream/readStream follow indirect references themselves (resolve() loses the stream).
-  return object.isStream() ? object.readStream().asUint8Array().slice() : null;
+  return object?.isStream() === true ? object.readStream().asUint8Array().slice() : null;
 }
 
 /** /W of a CID font: "c [w1 w2 …]" and "cFirst cLast w" entries. */
@@ -255,7 +255,12 @@ export function readFontData(mupdf: MupdfModule, reference: Mupdf.PDFObject): Pd
   const toUnicode = toUnicodeBytes === null ? null : parseToUnicode(toUnicodeBytes).map;
   const descendant =
     kind === 'Type0' ? resolved(resolved(font.get('DescendantFonts')).get(0)) : font;
-  const descriptor = resolved(descendant.get('FontDescriptor'));
+  const descriptorObject = resolved(descendant.get('FontDescriptor'));
+  // Type 3 and standard fonts may have no descriptor: missing entries read as null.
+  const descriptor = {
+    get: (key: string): Mupdf.PDFObject | null =>
+      descriptorObject.isDictionary() ? descriptorObject.get(key) : null,
+  };
   const flags = numberOr(descriptor.get('Flags'), 0);
   const symbolic = (flags & FLAG_SYMBOLIC) !== 0;
   const fontFile = readStream(descriptor.get('FontFile'));
