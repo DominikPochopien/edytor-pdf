@@ -96,3 +96,29 @@ Tekst PDF edytujemy tam, gdzie żyje: w content streamie strony, na poziomie ope
   spacja w foncie bez glifu spacji to odstęp TJ 1/3 em.
 - Nie zrobione: tekst w Form XObjectach nie jest edytowalny; opcjonalny tryb „Akapit
   z przelewaniem”; łączenie linii akapitu (Enter/Backspace na granicy linii nic nie robią).
+
+## Etap 5c: wspólny model TextBlock, przesuwanie przez macierze, formatowanie z zachowaniem glifów
+
+- **TextBlock** (`src/domain/text/textBlock.ts`): jedna abstrakcja bloku tekstu z polem
+  `source: 'user' | 'pdf'` — identyfikator, strona, ramka (`ObjectFrame`, przestrzeń PDF), tekst,
+  styl (z polami „mieszany” = `null`) i możliwości. Panel, pływający pasek, zaznaczanie,
+  przesuwanie, Cofnij/Ponów i skróty używają tylko tego interfejsu. Blok z PDF to linia lub akapit
+  z etapu 5b (przebiegi glifów) razem z powiązanymi kreskami (ułamki, pierwiastki, podkreślenia).
+- **Adaptery źródeł** (Open/Closed): blok użytkownika → obiekt `TextObject` (Fabric, rysowany przy
+  zapisie); blok z PDF → operacje na content streamie strony (`PageTextOp`). Nowe źródło = nowy
+  adapter, bez zmian w panelu i pasku.
+- **Przesunięcie i obrót** (`PageTextOp` typu `transform`: linie + macierz w przestrzeni strony):
+  zmieniane są tylko operatory pozycji (Td/TD/Tm; T* zamieniane na Td; brakujące pozycjonowanie →
+  wstawiony Tm) pierwszych glifów przesuwanych operacji oraz współrzędne powiązanych kresek.
+  Następne operacje tego samego BT dostają kompensację, więc sąsiedni tekst, linie tabel, tła
+  i obrazy stoją. Glify zostają w oryginalnym foncie; w starym miejscu nic nie jest rysowane
+  (żadnych prostokątów). Kreski wiązane geometrycznie: cienkie (≤ 0,2 em), równoległe, w paśmie
+  linii i nie dłuższe niż sama linia — linia tabeli jest dłuższa, więc zostaje.
+- **Formatowanie z zachowaniem glifów** (krok 4): rozmiar przez Tf/macierz, kolor przez operatory
+  koloru wokół zaznaczonych glifów, pogrubienie: osadzony wariant bold tej rodziny albo render mode
+  2 z obrysem proporcjonalnym do rozmiaru, kursywa: osadzony italic albo pochylenie macierzą ~12°,
+  podkreślenie/przekreślenie: ścieżki wektorowe z metryk fontu, powiązane z blokiem.
+- **Ten sam interfejs w Fabric**: bloki z PDF są w warstwie obiektów jako przezroczyste
+  „pośredniki” (proxy) z ramką PDF-owego bloku — dzięki temu zaznaczanie (klik, Shift+klik,
+  prostokąt), uchwyty, przyciąganie i strzałki działają tak samo jak dla obiektów użytkownika.
+  Upuszczenie proxy zapisuje operację `transform`; obraz strony z silnika pokazuje wynik.
