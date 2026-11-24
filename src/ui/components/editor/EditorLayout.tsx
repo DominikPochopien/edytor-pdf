@@ -1,4 +1,5 @@
 import { useSearchRunner } from '../../hooks/useSearch';
+import { useTextEditSync } from '../../hooks/useTextEditor';
 import { PropertiesPanel } from '../properties/PropertiesPanel';
 import type { OpenedDocument } from '../../store/viewerStore';
 import { useViewerStore } from '../../store/viewerStore';
@@ -10,6 +11,7 @@ import { Toolbar } from './Toolbar';
 export function EditorLayout({ document }: { readonly document: OpenedDocument }) {
   const sidebarOpen = useViewerStore((s) => s.sidebarOpen);
   useSearchRunner();
+  useTextEditSync();
 
   return (
     <div className="flex h-full flex-col">

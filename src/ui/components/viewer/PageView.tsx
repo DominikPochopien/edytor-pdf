@@ -4,7 +4,10 @@ import type { PageSlot } from '../../../application/viewer';
 import type { DocumentId, PageInfo, SearchHit } from '../../../domain/document';
 import { usePageBitmap } from '../../hooks/usePageBitmap';
 import { LinkLayer } from './LinkLayer';
+import { useEditorStore } from '../../store/editorStore';
+import { usePageTextStore } from '../../store/pageTextStore';
 import { PageObjectLayer } from './PageObjectLayer';
+import { TextEditLayer } from './TextEditLayer';
 import { ReplacementCovers } from './ReplacementCovers';
 import { TextLayer } from './TextLayer';
 
@@ -27,7 +30,9 @@ export function PageView(props: PageViewProps) {
   const pageIndex = page.index;
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const state = usePageBitmap(documentId, pageIndex, renderScale, priority);
+  const version = usePageTextStore((s) => s.versions[pageIndex] ?? 0);
+  const editingText = useEditorStore((s) => s.tool === 'edit-text');
+  const state = usePageBitmap(documentId, pageIndex, renderScale, priority, version);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -82,6 +87,7 @@ export function PageView(props: PageViewProps) {
       )}
       <LinkLayer documentId={documentId} pageIndex={pageIndex} zoom={zoom} />
       <PageObjectLayer page={page} zoom={zoom} />
+      {editingText && <TextEditLayer page={page} zoom={zoom} />}
     </div>
   );
 }

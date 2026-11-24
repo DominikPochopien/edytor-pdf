@@ -10,6 +10,7 @@ import {
   DEFAULT_TEXT_WIDTH,
 } from '../../application/use-cases';
 import type { EditObject, ObjectId, TextStyle } from '../../domain/objects';
+import type { ScriptChoice } from '../../domain/pdf-text';
 import { EMPTY_MODEL } from '../../domain/objects';
 
 export interface SaveNotice {
@@ -29,8 +30,10 @@ interface EditorState {
   readonly textDefaults: { readonly style: TextStyle; readonly width: number };
   /** The whiteout whose colour the eyedropper is picking. */
   readonly pickTarget: ObjectId | null;
-  /** What a click with the "edit text" tool picks: one line or the whole paragraph. */
-  readonly editTextScope: EditTextScope;
+  /** Page text being edited with the "edit text" tool. */
+  readonly textEditing: TextEditingState | null;
+  /** Style of typed text: like its neighbour, or forced superscript/subscript (x² / x₂). */
+  readonly textScript: ScriptChoice;
   /** A text object that should get the text cursor as soon as it is shown. */
   readonly editRequest: ObjectId | null;
   /** Styles of new drawings and shapes (the last used ones). */
@@ -41,7 +44,19 @@ interface EditorState {
   };
 }
 
-export type EditTextScope = 'line' | 'paragraph';
+/** A position between two units of a line of the page's own text. */
+export interface TextCaret {
+  readonly line: number;
+  readonly unit: number;
+}
+
+/** The block of page text being edited in place, the caret and the other end of the selection. */
+export interface TextEditingState {
+  readonly pageIndex: number;
+  readonly block: number;
+  readonly caret: TextCaret;
+  readonly anchor: TextCaret;
+}
 
 export type ToolStyleKey = keyof EditorState['toolStyles'];
 
@@ -58,7 +73,8 @@ interface EditorActions {
   resetEditor: () => void;
   setTextDefaults: (style: Partial<TextStyle>) => void;
   startPicking: (target: ObjectId) => void;
-  setEditTextScope: (scope: EditTextScope) => void;
+  setTextEditing: (state: TextEditingState | null) => void;
+  setTextScript: (script: ScriptChoice) => void;
   requestEditing: (id: ObjectId | null) => void;
   setToolStyle: <K extends ToolStyleKey>(
     key: K,
@@ -85,7 +101,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
   discardPrompt: null,
   textDefaults: { style: DEFAULT_TEXT_STYLE, width: DEFAULT_TEXT_WIDTH },
   pickTarget: null,
-  editTextScope: 'line',
+  textEditing: null,
+  textScript: 'auto',
   editRequest: null,
   toolStyles: {
     pen: DEFAULT_PEN_STYLE,
@@ -114,6 +131,7 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       tool,
       selection: keepsSelection ? get().selection : [],
       pickTarget: tool === 'eyedropper' ? get().pickTarget : null,
+      textEditing: tool === 'edit-text' ? get().textEditing : null,
     });
   },
   setTextDefaults: (style) => {
@@ -124,8 +142,11 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
     const { toolStyles } = get();
     set({ toolStyles: { ...toolStyles, [key]: { ...toolStyles[key], ...style } } });
   },
-  setEditTextScope: (editTextScope) => {
-    set({ editTextScope });
+  setTextEditing: (textEditing) => {
+    set({ textEditing });
+  },
+  setTextScript: (textScript) => {
+    set({ textScript });
   },
   requestEditing: (editRequest) => {
     set({ editRequest });
@@ -158,6 +179,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
       saveNotice: null,
       pickTarget: null,
       editRequest: null,
+      textEditing: null,
+      textScript: 'auto',
     });
   },
 }));

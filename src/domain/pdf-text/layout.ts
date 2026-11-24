@@ -434,7 +434,9 @@ const ROOTS: Readonly<Record<string, string>> = { '3': '∛', '4': '∜' };
  * Unicode script characters where they exist (b², x₁,₂), an index before √ makes ∛ or ∜, atomic
  * glyphs are left out.
  */
-export function unitsToText(units: readonly LineUnit[]): string {
+export function unitsToText(
+  units: readonly Pick<LineUnit, 'text' | 'atomic' | 'script'>[],
+): string {
   let text = '';
   units.forEach((unit, i) => {
     if (unit.atomic) {

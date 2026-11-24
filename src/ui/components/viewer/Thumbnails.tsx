@@ -5,6 +5,7 @@ import type { DocumentId } from '../../../domain/document';
 import { displaySize } from '../../../domain/geometry';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio';
 import { useElementSize } from '../../hooks/useElementSize';
+import { usePageTextStore } from '../../store/pageTextStore';
 import { usePageBitmap } from '../../hooks/usePageBitmap';
 import type { OpenedDocument } from '../../store/viewerStore';
 import { useViewerStore } from '../../store/viewerStore';
@@ -28,7 +29,8 @@ interface ThumbnailProps {
 function Thumbnail({ documentId, pageIndex, top, width, height, scale, current }: ThumbnailProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const state = usePageBitmap(documentId, pageIndex, scale, RenderPriority.thumbnail);
+  const version = usePageTextStore((s) => s.versions[pageIndex] ?? 0);
+  const state = usePageBitmap(documentId, pageIndex, scale, RenderPriority.thumbnail, version);
   const goToPage = useViewerStore((s) => s.goToPage);
 
   useEffect(() => {

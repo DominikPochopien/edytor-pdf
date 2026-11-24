@@ -81,7 +81,7 @@
     "drawTools": "Rysowanie",
     "shapeTools": "Kształty",
     "moreShapes": "Więcej kształtów",
-    "toolEditText": "Edytuj tekst z PDF"
+    "toolEditText": "Edytuj tekst PDF"
   },
   "sidebar": {
     "label": "Panel boczny",
@@ -161,7 +161,7 @@
     "toolEllipse": "Elipsa",
     "toolPolygon": "Wielokąt",
     "shiftShapes": "Prosta linia (co 45°), kwadrat, koło – podczas rysowania",
-    "toolEditText": "Narzędzie Edytuj tekst z PDF"
+    "toolEditText": "Narzędzie Edytuj tekst PDF"
   },
   "about": {
     "title": "O programie",
@@ -205,7 +205,7 @@
   "properties": {
     "title": "Właściwości",
     "empty": "Zaznacz obiekt, aby zmienić jego wygląd, położenie lub rozmiar.",
-    "hint": "Wybierz narzędzie na pasku: Edytuj tekst z PDF (X), Tekst (T), Pióro (P), Zakreślacz (H), kształty (R, O, L, A, G) lub Zamalowanie (W). Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
+    "hint": "Wybierz narzędzie na pasku: Edytuj tekst PDF (X), Tekst (T), Pióro (P), Zakreślacz (H), kształty (R, O, L, A, G) lub Zamalowanie (W). Kliknij obiekt narzędziem Zaznacz (V), aby go przesuwać, zmieniać rozmiar i obracać.",
     "shape": "Prostokąt",
     "position": "Położenie (pt)",
     "x": "X",
@@ -272,11 +272,6 @@
     "eraserHint": "Przeciągnij po własnych rysunkach, aby je usunąć. Treści z oryginalnego PDF-a gumka nie zmienia.",
     "polygonHint": "Klikaj kolejne wierzchołki. Zakończ dwuklikiem, Enterem lub kliknięciem w pierwszy punkt. Esc anuluje.",
     "shiftHint": "Z klawiszem Shift: linia pozioma, pionowa lub pod kątem 45°, kwadrat, koło.",
-    "editTextHint": "Kliknij linię tekstu dokumentu, aby ją poprawić. Nowy tekst pojawi się w tym samym miejscu, w podobnym foncie, rozmiarze i kolorze.",
-    "editTextScope": "Kliknięcie zaznacza",
-    "scopeLine": "Linię",
-    "scopeParagraph": "Akapit",
-    "editTextNote": "Akapit jest edytowany jako jeden blok tekstu z zawijaniem wierszy. Działa dla tekstu poziomego; skany (obrazy) nie zawierają tekstu do edycji.",
     "fontsEmbedded": "Z dokumentu PDF"
   },
   "discard": {
@@ -306,12 +301,24 @@
     "checkLicense": "Pamiętaj, że licencja fontu musi pozwalać na osadzanie go w dokumentach."
   },
   "editText": {
-    "target": "Edytuj tekst: „{{text}}”",
-    "hover": "Kliknij, aby edytować ten tekst"
+    "target": "Linia tekstu: „{{text}}”",
+    "hover": "Kliknij, aby edytować tekst w tym miejscu",
+    "input": "Edycja tekstu dokumentu",
+    "hint": "Kliknij w tekst dokumentu, aby ustawić kursor przy klikniętym znaku. Dopóki niczego nie zmienisz, strona i plik zostają bez zmian. Zmieniane są tylko znaki, które edytujesz — reszta linii, wzory, indeksy, kursywa i pogrubienie zostają.",
+    "hintKeys": "Zaznaczanie: przeciągnij myszą, Shift+strzałki, Ctrl+A (cały akapit), dwuklik (słowo). Home/End, Ctrl+←/→, Backspace, Delete. Esc kończy edycję.",
+    "font": "Font przy kursorze",
+    "fallbackHere": "Ten znak jest zapisany fontem zastępczym (oryginalny font go nie ma).",
+    "scripts": "Indeksy",
+    "superscript": "Indeks górny (x²)",
+    "subscript": "Indeks dolny (x₂)",
+    "scriptsHint": "Z zaznaczeniem zmienia zaznaczony tekst, bez zaznaczenia — kolejne wpisywane znaki.",
+    "symbols": "Symbole",
+    "insertSymbol": "Wstaw {{symbol}}",
+    "fallback": "Znaki „{{letters}}” zapisano fontem zastępczym (Latin Modern dla plików z LaTeX-a, Noto dla pozostałych), bo osadzony font ich nie zawiera. Reszta tekstu zostaje w oryginalnym foncie.",
+    "failed": "Tej zmiany nie udało się zapisać w tym miejscu (np. nietypowy zapis tekstu w pliku) — strona została bez zmian."
   },
   "replacement": {
-    "removed": "Oryginalny tekst zostanie usunięty z pliku przy zapisie, a w jego miejscu pojawi się nowy.",
-    "covered": "Oryginalnego tekstu nie da się usunąć z tego pliku (np. jest częścią grafiki). Zostanie zakryty prostokątem w kolorze tła ({{color}}) — pod spodem nadal będzie w pliku, np. przy kopiowaniu tekstu lub wyszukiwaniu.",
+    "covered": "To jest skan: widoczne litery są obrazem, a tekst w pliku to niewidoczna warstwa OCR. Oryginał zostanie zakryty prostokątem w kolorze tła ({{color}}), a nowy tekst dodany na wierzchu — warstwa OCR i obraz liter zostają w pliku pod spodem.",
     "fontEmbedded": "Użyto fontu osadzonego w dokumencie: {{original}}.",
     "fontMissing": "Font dokumentu ({{original}}) nie ma potrzebnych znaków ({{letters}}) — to częste przy plikach z LaTeX-a. Użyto najbardziej podobnego dostępnego fontu: {{font}}.",
     "fontUnusable": "Fontu dokumentu ({{original}}) nie da się użyć do nowego tekstu (osadzony jest tylko jego fragment lub zapisano go w formacie nieobsługiwanym przez przeglądarkę). Użyto najbardziej podobnego dostępnego fontu: {{font}}.",

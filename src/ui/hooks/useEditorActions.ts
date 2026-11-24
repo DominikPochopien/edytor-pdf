@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { Command } from '../../application/commands';
 import { toAppError } from '../../application/errors';
-import type { DrawingTool, EditorTool, PathTool } from '../../application/ports';
+import type { DrawingTool, EditorTool, PathTool, TextLineView } from '../../application/ports';
 import type { PageLookup, StylePatch } from '../../application/use-cases';
 import {
   copyObjects,
@@ -15,7 +15,9 @@ import {
   needsSubstitute,
   eraseObjects,
   duplicateSelection,
+  createReplacement,
   editText,
+  substituteFont,
   nudgeObjects,
   removeSelection,
   reorderObject,
@@ -27,8 +29,17 @@ import {
   transformObject,
 } from '../../application/use-cases';
 import type { Point } from '../../domain/geometry';
-import type { DisplayFrame, HexColor, ObjectId, TextStyle } from '../../domain/objects';
-import { findObject } from '../../domain/objects';
+import type {
+  DisplayFrame,
+  EditableLine,
+  HexColor,
+  ObjectId,
+  TextStyle,
+} from '../../domain/objects';
+import { dominantColor, findObject } from '../../domain/objects';
+import type { PageInfo } from '../../domain/document';
+import type { Rect } from '../../domain/geometry';
+import { displaySize } from '../../domain/geometry';
 import { logDev } from '../app/devLog';
 import { useServices } from '../app/services';
 import { useEditorStore } from '../store/editorStore';
@@ -55,6 +66,8 @@ export interface EditorActions {
   readonly transform: (id: ObjectId, display: DisplayFrame, kind: 'move' | 'transform') => void;
   readonly addText: (pageIndex: number, display: DisplayFrame, text: string) => void;
   readonly finishTextEdit: (id: ObjectId, text: string, display: DisplayFrame) => void;
+  /** A line of a scan's invisible OCR layer: covered and replaced by a new text box. */
+  readonly replaceOcrLine: (pageIndex: number, line: TextLineView) => Promise<void>;
   readonly changeText: (id: ObjectId, change: TextChange) => Promise<void>;
   readonly pickColor: (color: HexColor) => void;
   readonly nudge: (dx: number, dy: number) => void;
@@ -66,6 +79,34 @@ export interface EditorActions {
   readonly arrange: (direction: 'front' | 'back') => void;
   readonly restyle: (id: ObjectId, patch: StylePatch) => void;
   readonly reshape: (id: ObjectId, change: (display: DisplayFrame) => DisplayFrame) => void;
+}
+
+const SAMPLE_GRID = 24;
+const RGBA = 4;
+
+/** Most common colour of the rendered page in a rectangle (display space): the paper. */
+function sampleBackground(pageIndex: number, rect: Rect, page: PageInfo): HexColor {
+  const canvas = document.querySelector<HTMLCanvasElement>(
+    `[data-page-index="${pageIndex}"] canvas[data-page-canvas]`,
+  );
+  const context = canvas?.getContext('2d', { willReadFrequently: true });
+  if (canvas === null || context === null || context === undefined) {
+    return '#ffffff';
+  }
+  const scale = canvas.width / displaySize(page.cropBox, page.rotation).width;
+  const x = Math.max(0, Math.floor(rect.x * scale));
+  const y = Math.max(0, Math.floor(rect.y * scale));
+  const w = Math.max(1, Math.min(canvas.width - x, Math.ceil(rect.width * scale)));
+  const h = Math.max(1, Math.min(canvas.height - y, Math.ceil(rect.height * scale)));
+  const data = context.getImageData(x, y, w, h).data;
+  const samples: number[][] = [];
+  for (let row = 0; row < h; row += Math.max(1, Math.floor(h / SAMPLE_GRID))) {
+    for (let col = 0; col < w; col += Math.max(1, Math.floor(w / SAMPLE_GRID))) {
+      const offset = (row * w + col) * RGBA;
+      samples.push([data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0]);
+    }
+  }
+  return samples.length === 0 ? '#ffffff' : dominantColor(samples);
 }
 
 const pageLookup: PageLookup = (pageIndex) =>
@@ -187,6 +228,64 @@ export function useEditorActions(): EditorActions {
             run(editWithSubstitute(model(), id, text, pageLookup, layout));
           })
           .catch(reportError);
+      },
+      replaceOcrLine: async (pageIndex, line) => {
+        const page = pageLookup(pageIndex);
+        if (page === undefined || line.text.trim() === '') {
+          return;
+        }
+        try {
+          const xs = line.quad.map((p) => p.x);
+          const ys = line.quad.map((p) => p.y);
+          const bbox = {
+            x: Math.min(...xs),
+            y: Math.min(...ys),
+            width: Math.max(...xs) - Math.min(...xs),
+            height: Math.max(...ys) - Math.min(...ys),
+          };
+          const fontName = line.units.find((u) => u.font !== '')?.font ?? '';
+          const editable: EditableLine = {
+            text: line.text,
+            bbox,
+            origin: line.origin,
+            fontName,
+            fontSize: line.em,
+            color: '#000000',
+            serif: false,
+            monospace: false,
+            bold: false,
+            italic: false,
+            mixed: false,
+          };
+          const font = substituteFont(editable);
+          await fonts.ensureLoaded([
+            textFontKey({ fontFamily: font.family, bold: font.bold, italic: font.italic }, fonts),
+          ]);
+          const layout = await loadTextLayout();
+          const command = createReplacement(
+            {
+              page,
+              lines: [editable],
+              removal: 'cover',
+              background: sampleBackground(pageIndex, bbox, page),
+              font,
+            },
+            layout,
+            newId,
+          );
+          if (command === null) {
+            return;
+          }
+          run(command);
+          const created = editor.snapshot.model.objects.at(-1);
+          if (created !== undefined) {
+            const store = useEditorStore.getState();
+            store.select([created.id]);
+            store.requestEditing(created.id);
+          }
+        } catch (error) {
+          reportError(error);
+        }
       },
       changeText: async (id, change) => {
         const object = findObject(model(), id);

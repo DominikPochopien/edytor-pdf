@@ -87,9 +87,7 @@ export function PropertiesPanel() {
   const model = useEditorStore((s) => s.snapshot.model);
   const tool = useEditorStore((s) => s.tool);
   const selected = selection[0] === undefined ? undefined : findObject(model, selection[0]);
-  // The "edit text" tool keeps its settings visible next to the text being edited.
-  const showToolSettings =
-    TOOLS_WITH_SETTINGS.includes(tool) && (selected === undefined || tool === 'edit-text');
+  const showToolSettings = TOOLS_WITH_SETTINGS.includes(tool) && selected === undefined;
 
   return (
     <aside

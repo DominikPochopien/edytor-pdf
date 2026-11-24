@@ -23,8 +23,8 @@ export function quantizeScale(scale: number): number {
   return Math.round(scale * SCALE_PRECISION) / SCALE_PRECISION;
 }
 
-function cacheKey(id: DocumentId, pageIndex: number, scale: number): string {
-  return `${id}|${pageIndex}|${quantizeScale(scale)}`;
+function cacheKey(id: DocumentId, pageIndex: number, scale: number, version: number): string {
+  return `${id}|${pageIndex}|${quantizeScale(scale)}|${version}`;
 }
 
 /**
@@ -49,8 +49,8 @@ export class PageImageService {
   }
 
   /** Returns a cached bitmap without rendering, or undefined. */
-  peek(id: DocumentId, pageIndex: number, scale: number): PageBitmap | undefined {
-    return this.cache.get(cacheKey(id, pageIndex, scale));
+  peek(id: DocumentId, pageIndex: number, scale: number, version = 0): PageBitmap | undefined {
+    return this.cache.get(cacheKey(id, pageIndex, scale, version));
   }
 
   request(
@@ -58,8 +58,10 @@ export class PageImageService {
     pageIndex: number,
     scale: number,
     priority: number,
+    /** Changes when the page content changes (edited text), so old bitmaps are not reused. */
+    version = 0,
   ): QueuedTask<PageBitmap> {
-    const key = cacheKey(id, pageIndex, scale);
+    const key = cacheKey(id, pageIndex, scale, version);
     const cached = this.cache.get(key);
     if (cached !== undefined) {
       return { promise: Promise.resolve(cached), cancel: () => undefined };

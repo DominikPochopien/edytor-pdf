@@ -20,15 +20,16 @@ export function usePageBitmap(
   pageIndex: number,
   scale: number,
   priority: number,
+  version = 0,
 ): PageBitmapState {
   const { images } = useServices();
   const [state, setState] = useState<PageBitmapState>(() => {
-    const cached = images.peek(documentId, pageIndex, scale);
+    const cached = images.peek(documentId, pageIndex, scale, version);
     return cached === undefined ? { status: 'loading' } : { status: 'ready', bitmap: cached };
   });
 
   useEffect(() => {
-    const task = images.request(documentId, pageIndex, scale, priority);
+    const task = images.request(documentId, pageIndex, scale, priority, version);
     let active = true;
     task.promise.then(
       (bitmap) => {
@@ -47,7 +48,7 @@ export function usePageBitmap(
       active = false;
       task.cancel();
     };
-  }, [images, documentId, pageIndex, scale, priority]);
+  }, [images, documentId, pageIndex, scale, priority, version]);
 
   return state;
 }

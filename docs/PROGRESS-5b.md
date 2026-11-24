@@ -46,20 +46,32 @@ wzory). Commit po każdym działającym kroku.
       kresek z usuniętym tekstem, ' i " zamieniane na TJ, brak zmian = te same bajty.
       Testy: `tests/integration/glyphEditCases.test.ts`.
 
+- [x] Worker i zapis (`infrastructure/mupdf/pageText.ts`, `MupdfEngine.getTextModel/
+    setPageTextEdits`): edycje nanoszone na otwarty dokument (render, warstwa tekstu, szukanie
+      pokazują wynik), cache prefiksów edycji, fonty zastępcze pobierane przez worker
+      (`fonts/…`), zapis: nowe strumienie tylko zmienionych stron, fonty zastępcze jako nowe
+      zasoby strony, `subsetFonts` tylko na kopii roboczej; bez zmian = oryginalne bajty.
+- [x] UI (`TextEditLayer.tsx`, `useTextEditor.ts`, `TextEditPanel.tsx`, `pageTextStore.ts`):
+      kursor przy klikniętym znaku, zaznaczanie myszą / Shift+strzałki / Ctrl+A / dwuklik,
+      Home/End, Ctrl+←/→, Backspace/Delete, natywne `beforeinput` (AltGr, IME przez composition,
+      wklejanie), kopiowanie Unicode, x² / x₂, paleta symboli, informacja o foncie zastępczym,
+      Cofnij/Ponów per zmiana; podgląd = bitmapa strony z silnika (wersja strony, debounce
+      100 ms, poprzednia bitmapa do czasu nowej). Linie OCR → stary mechanizm zakrycia.
+      E2E: `e2e/editText.spec.ts` (brak zmian dla każdej linii = te same bajty i piksele,
+      4 przypadki z arkusza + regresja pikseli + Cofnij = identyczny plik, kopiowanie, x², polskie
+      litery, skan).
+
 ## W trakcie
 
-- [ ] Worker + zapis (task 24), potem UI.
+- [ ] Pliki testowe (LaTeX: obroty/skos/odbicie, /Rotate 90, WMode 1, Type3, TrueType) i testy
+      kierunków, round-trip pdf.js.
 
 ## Do zrobienia (po „dalej”)
 
 - [ ] Form XObjecty (tekst w formularzach na razie nie jest edytowalny).
 - [ ] Zapis: przyrostowy (`saveToBuffer('incremental')`, jak w spike'u) albo pełny — decyzja;
       bez zmian plik oddawany bez zapisu.
-- [ ] Worker: model strony, podgląd fragmentu z kopii strony (debounce), zapis.
-- [ ] UI: ramka, kursor w miejscu kliknięcia, zaznaczanie (mysz, Shift+strzałki, Ctrl+A, Home/End,
-      Ctrl+←/→), niewidoczne pole (IME, AltGr, wklejanie), x² / x₂, paleta symboli, kopiowanie
-      Unicode, tryb „Akapit z przelewaniem”, Cofnij/Ponów per zmiana.
-- [ ] Usunięcie starego mechanizmu etapu 5 (zastępowanie Fabric, zakrywanie jako tryb normalny).
+- [ ] Tryb „Akapit z przelewaniem” (opcjonalny) — nie zrobiony.
 - [ ] Testowe PDF-y: LaTeX (pdflatex jest w kontenerze), obroty 0/45/90/180/270, skos, odbicie,
       WMode 1, /Rotate 90, Type1/TrueType/CID/Type3.
 - [ ] Testy: brak zmian = identyczny content stream i render (0 różnic pikseli) dla każdej linii;

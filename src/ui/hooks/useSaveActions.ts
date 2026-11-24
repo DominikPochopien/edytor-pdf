@@ -27,9 +27,9 @@ export function useSaveActions(): SaveActions {
       editorStore.setSaving(true);
       editorStore.showSaveNotice(null);
       try {
-        const { objects } = editor.snapshot.model;
+        const { objects, textEdits } = editor.snapshot.model;
         const resources = await prepareExportResources(objects, fonts, loadTextLayout);
-        const bytes = await writer.exportDocument(document.info.id, objects, resources);
+        const bytes = await writer.exportDocument(document.info.id, objects, resources, textEdits);
         let outcome: SaveOutcome | null = null;
         if (inPlace && document.handle !== undefined && saver.canSaveInPlace) {
           outcome = await saver.saveToHandle(document.handle, bytes, document.fileName);
