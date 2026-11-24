@@ -324,5 +324,17 @@
     "fontUnusable": "Fontu dokumentu ({{original}}) nie da się użyć do nowego tekstu (osadzony jest tylko jego fragment lub zapisano go w formacie nieobsługiwanym przez przeglądarkę). Użyto najbardziej podobnego dostępnego fontu: {{font}}.",
     "hint": "Wyczyść tekst, aby usunąć linię. Usunięcie obiektu (Delete) przywraca oryginał.",
     "mixed": "Oryginał łączył kilka fontów, rozmiarów lub indeksów (np. wzór matematyczny). Nowy tekst ma jeden styl — indeksy, potęgi i symbole mogą wymagać poprawki."
+  },
+  "textBlock": {
+    "title": "Tekst z PDF",
+    "mixed": "—",
+    "yes": "tak",
+    "no": "nie",
+    "source": "Źródło: tekst z PDF, font oryginalny: {{font}}",
+    "formatLater": "Zmiana fontu, rozmiaru i koloru tekstu z PDF będzie dostępna w kolejnym kroku (pasek formatowania).",
+    "hint": "Przeciągnij ramkę albo użyj strzałek (Shift: 10 pt), aby przesunąć tekst. Dwuklik – edycja znaków. Shift+klik lub ramka zaznaczenia – kilka bloków naraz.",
+    "selection": "Zaznaczenie",
+    "selectionCount": "Zaznaczone elementy: {{count}}",
+    "selectionHint": "Przeciągnij lub użyj strzałek, aby przesunąć wszystkie naraz."
   }
 }

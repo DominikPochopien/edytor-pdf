@@ -91,6 +91,34 @@ function mapOffset(position: number, patches: readonly Patch[]): number {
   return position + shift;
 }
 
+const GRAY = 1;
+const RGB = 3;
+const CMYK = 4;
+const CHANNEL = 255;
+const HEX_BYTE_DIGITS = 2;
+
+/** #rrggbb of a fill colour given by its components (DeviceGray, RGB or CMYK). */
+function fillColor(fill: readonly number[]): string | null {
+  const [a = 0, b = 0, c = 0, k = 0] = fill;
+  const rgb =
+    fill.length === GRAY
+      ? [a, a, a]
+      : fill.length === RGB
+        ? [a, b, c]
+        : fill.length === CMYK
+          ? [(1 - a) * (1 - k), (1 - b) * (1 - k), (1 - c) * (1 - k)]
+          : null;
+  return rgb === null
+    ? null
+    : `#${rgb
+        .map((v) =>
+          Math.round(Math.min(1, Math.max(0, v)) * CHANNEL)
+            .toString(HEX_RADIX)
+            .padStart(HEX_BYTE_DIGITS, '0'),
+        )
+        .join('')}`;
+}
+
 function cleanName(font: PdfFontData | null): string {
   return (font?.baseFont ?? '').replace(SUBSET_PREFIX, '');
 }
@@ -397,6 +425,7 @@ export class TextEditStore {
         const font = glyph === undefined ? null : session.fonts(glyph.font);
         return {
           kind: unit.kind,
+          glyph: unit.glyph,
           text: unit.text,
           atomic: unit.atomic,
           script: unit.script,
@@ -413,6 +442,7 @@ export class TextEditStore {
           font: cleanName(font),
           tex: font === null ? false : texFamily(font.baseFont) !== null,
           fallback: glyph !== undefined && session.fallbacks.byResource(glyph.font) !== null,
+          color: glyph === undefined ? null : fillColor(glyph.fill),
         };
       }),
     }));
@@ -422,6 +452,13 @@ export class TextEditStore {
       lines,
       blocks: state.layout.blocks.map((block) => ({
         index: block.index,
+        key: Math.min(
+          ...block.lines.flatMap((l) =>
+            (state.layout.lines[l]?.units ?? []).flatMap((u) =>
+              u.glyph === null ? [] : [u.glyph],
+            ),
+          ),
+        ),
         lines: block.lines,
         quad: block.quad.map(point) as unknown as TextLineView['quad'],
       })),

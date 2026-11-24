@@ -1,11 +1,22 @@
 import { item } from '../../domain/arrays';
 import type { FabricObject, TPointerEvent, TPointerEventInfo } from 'fabric';
-import { Canvas, cache, Path, Point, Rect, Textbox } from 'fabric';
+import {
+  ActiveSelection,
+  Canvas,
+  cache,
+  FabricImage,
+  Path,
+  Point,
+  Rect,
+  Textbox,
+  util,
+} from 'fabric';
 import type {
   DrawingTool,
   EditorTool,
   LayerFonts,
   LayerObject,
+  LayerTextProxy,
   ObjectLayer,
   ObjectLayerCallbacks,
   ObjectLayerFactory,
@@ -29,6 +40,7 @@ import {
   strokeOutline,
 } from '../../domain/objects';
 import {
+  COMMON_ITEM_OPTIONS,
   createItem,
   geometryKey,
   HANDLE_SIZE,
@@ -51,6 +63,11 @@ const DUPLICATE_POINT_PIXELS = 2;
 const ERASER_PIXELS = 8;
 const ERASED_OPACITY = 0.25;
 const GUIDE_COLOR = '#e11d48';
+const HOVER_COLOR = 'rgba(47, 95, 208, 0.55)';
+/** Near the edge of a text frame (CSS pixels) the cursor moves the text; inside it is an I-beam. */
+const EDGE_PIXELS = 5;
+const TRANSPARENT = 'rgba(0, 0, 0, 0)';
+const HALF_TURN_DEGREES = 180;
 const MIN_POLYGON_POINTS = 3;
 
 type Gesture =
@@ -122,6 +139,19 @@ export class FabricObjectLayer implements ObjectLayer {
   private readonly ids = new WeakMap<FabricObject, ObjectId>();
   private readonly measuredFamilies = new Set<string>();
   private readonly guides: Path[] = [];
+  /** PDF text frames by id. */
+  private readonly proxies = new Map<string, Rect>();
+  /** Proxies showing a picture of their text (while dragged), with the bitmap version then. */
+  private readonly previews = new Map<
+    Rect,
+    { readonly image: FabricImage; readonly since: number }
+  >();
+  private drawnVersion = 0;
+  /** Pictures of PDF text taken when a drag starts, shown once it moves. */
+  private readonly pendingPreviews = new Map<Rect, FabricImage>();
+  /** An eyedropper click is in progress: the selection it sets is not undone by Fabric. */
+  private picking = false;
+  private readonly hover: Rect;
   private pageSize = { width: 0, height: 0 };
   private tool: EditorTool = 'select';
   private syncingSelection = false;
@@ -171,7 +201,22 @@ export class FabricObjectLayer implements ObjectLayer {
       preserveObjectStacking: true,
       uniformScaling: false,
       enableRetinaScaling: true,
+      selectionColor: 'rgba(47, 95, 208, 0.08)',
+      selectionBorderColor: SELECTION_COLOR,
+      selectionLineWidth: 1,
     });
+    this.hover = new Rect({
+      ...COMMON_ITEM_OPTIONS,
+      fill: '',
+      stroke: HOVER_COLOR,
+      strokeWidth: 1,
+      strokeUniform: true,
+      selectable: false,
+      evented: false,
+      visible: false,
+      excludeFromExport: true,
+    });
+    this.canvas.add(this.hover);
     this.listen();
     document.addEventListener('pointerdown', this.onDocumentPointerDown, true);
     document.addEventListener('keydown', this.onKeyDown);
@@ -185,6 +230,7 @@ export class FabricObjectLayer implements ObjectLayer {
   }
 
   setObjects(objects: readonly LayerObject[]): void {
+    const members = this.detachSelection();
     const wanted = new Set(objects.map(({ object }) => object.id));
     for (const [id, item] of this.items) {
       if (!wanted.has(id)) {
@@ -215,10 +261,62 @@ export class FabricObjectLayer implements ObjectLayer {
         );
       }
       updateItem(item, layerObject, this.fonts);
-      this.canvas.moveObjectTo(item, index);
+      // PDF text frames stay below the added objects.
+      this.canvas.moveObjectTo(item, this.proxies.size + index);
     });
+    this.reattachSelection(members);
     this.applyTool();
     this.startRequestedEditing();
+    this.canvas.requestRenderAll();
+  }
+
+  setTextProxies(proxies: readonly LayerTextProxy[], drawn: number): void {
+    this.drawnVersion = drawn;
+    const members = this.detachSelection();
+    const wanted = new Set(proxies.map((p) => p.id));
+    for (const [id, proxy] of this.proxies) {
+      if (!wanted.has(id)) {
+        this.canvas.remove(proxy);
+        this.proxies.delete(id);
+        this.clearPreview(proxy);
+      }
+    }
+    proxies.forEach(({ id, frame }, index) => {
+      let proxy = this.proxies.get(id);
+      if (proxy === undefined) {
+        proxy = new Rect({
+          ...COMMON_ITEM_OPTIONS,
+          fill: TRANSPARENT,
+          strokeWidth: 0,
+          hasControls: false,
+          lockRotation: true,
+          lockScalingX: true,
+          lockScalingY: true,
+          hoverCursor: 'move',
+        });
+        this.ids.set(proxy, id);
+        this.proxies.set(id, proxy);
+        this.canvas.add(proxy);
+      }
+      if (!(proxy.group instanceof ActiveSelection)) {
+        proxy.set({
+          left: frame.center.x,
+          top: frame.center.y,
+          width: frame.width,
+          height: frame.height,
+          angle: frame.angle,
+        });
+        proxy.setCoords();
+      }
+      const preview = this.previews.get(proxy);
+      if (preview !== undefined && drawn > preview.since) {
+        this.clearPreview(proxy);
+      }
+      this.canvas.moveObjectTo(proxy, index);
+    });
+    this.reattachSelection(members);
+    this.syncPreviews();
+    this.applyTool();
     this.canvas.requestRenderAll();
   }
 
@@ -228,20 +326,20 @@ export class FabricObjectLayer implements ObjectLayer {
   }
 
   setSelection(ids: readonly ObjectId[]): void {
-    const target = ids.length === 0 ? undefined : this.items.get(ids[0] ?? '');
-    const active = this.canvas.getActiveObject();
+    const targets = ids.flatMap((id) => this.itemOf(id) ?? []);
+    const current = this.canvas.getActiveObjects();
     if (
-      active === target ||
-      (target === undefined && this.pendingText !== null && active === this.pendingText)
+      (targets.length === current.length && targets.every((t) => current.includes(t))) ||
+      (targets.length === 0 && this.pendingText !== null && current.includes(this.pendingText))
     ) {
       return;
     }
-    if (target === undefined) {
+    if (targets.length === 0) {
       this.syncingSelection = true;
       this.canvas.discardActiveObject();
       this.syncingSelection = false;
     } else {
-      this.select(target);
+      this.selectAll(targets);
     }
     this.canvas.requestRenderAll();
   }
@@ -286,7 +384,9 @@ export class FabricObjectLayer implements ObjectLayer {
         return true;
       }
     }
-    return [...this.items.values()].some((item) => item.containsPoint(scene));
+    return [...this.items.values(), ...this.proxies.values()].some(
+      (item) => item.visible && item.containsPoint(scene),
+    );
   }
 
   dispose(): void {
@@ -315,12 +415,167 @@ export class FabricObjectLayer implements ObjectLayer {
   }
 
   private select(item: FabricObject): void {
+    this.selectAll([item]);
+  }
+
+  private itemOf(id: string): FabricObject | undefined {
+    return this.items.get(id) ?? this.proxies.get(id);
+  }
+
+  /** Selects one object, or several as a group that can only be moved together. */
+  private selectAll(targets: readonly FabricObject[]): void {
     this.syncingSelection = true;
     try {
-      this.canvas.setActiveObject(item);
+      const [single] = targets;
+      if (targets.length === 1 && single !== undefined) {
+        this.canvas.setActiveObject(single);
+        return;
+      }
+      const group = new ActiveSelection([...targets], { canvas: this.canvas });
+      this.prepareGroup(group);
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- Fabric's own group type
+      this.canvas.setActiveObject(group);
     } finally {
       this.syncingSelection = false;
     }
+  }
+
+  /** Several objects are moved together; resizing and rotating them together is not offered. */
+  private prepareGroup(group: ActiveSelection): void {
+    group.set({
+      hasControls: false,
+      lockRotation: true,
+      lockScalingX: true,
+      lockScalingY: true,
+      borderColor: SELECTION_COLOR,
+      borderDashArray: PREVIEW_DASH,
+    });
+  }
+
+  /** Ungroups a multiple selection (positions are then absolute again) and returns its members. */
+  private detachSelection(): FabricObject[] | null {
+    const active = this.canvas.getActiveObject();
+    if (!(active instanceof ActiveSelection)) {
+      return null;
+    }
+    const members = active.getObjects();
+    this.syncingSelection = true;
+    this.canvas.discardActiveObject();
+    this.syncingSelection = false;
+    return members;
+  }
+
+  private reattachSelection(members: FabricObject[] | null): void {
+    if (members === null) {
+      return;
+    }
+    const alive = members.filter((m) => this.canvas.getObjects().includes(m));
+    if (alive.length > 0) {
+      this.selectAll(alive);
+    }
+  }
+
+  /**
+   * While PDF text is dragged (and until the new page bitmap is shown), a picture of it, cut
+   * from the page bitmap, goes with its frame.
+   */
+  private preparePreview(proxy: Rect): FabricImage | null {
+    const page = this.callbacks.pageImage();
+    if (page === null || this.previews.has(proxy) || this.pageSize.width === 0) {
+      return null;
+    }
+    const scale = page.width / this.pageSize.width;
+    const width = Math.max(1, Math.ceil(proxy.width * scale));
+    const height = Math.max(1, Math.ceil(proxy.height * scale));
+    const picture = document.createElement('canvas');
+    picture.width = width;
+    picture.height = height;
+    const context = picture.getContext('2d');
+    if (context === null) {
+      return null;
+    }
+    const placed = util.qrDecompose(proxy.calcTransformMatrix());
+    context.setTransform(scale, 0, 0, scale, width / 2, height / 2);
+    context.rotate((-Number(placed.angle) * Math.PI) / HALF_TURN_DEGREES);
+    context.translate(-placed.translateX, -placed.translateY);
+    context.drawImage(page, 0, 0, this.pageSize.width, this.pageSize.height);
+    return new FabricImage(picture, {
+      originX: 'center',
+      originY: 'center',
+      scaleX: 1 / scale,
+      scaleY: 1 / scale,
+      selectable: false,
+      evented: false,
+      objectCaching: false,
+      excludeFromExport: true,
+    });
+  }
+
+  /** Shows the pictures prepared when the drag started (only once something really moves). */
+  private showPreviews(): void {
+    for (const [proxy, image] of this.pendingPreviews) {
+      this.previews.set(proxy, { image, since: this.drawnVersion });
+      this.canvas.add(image);
+    }
+    this.pendingPreviews.clear();
+    this.syncPreviews();
+  }
+
+  /** Pictures of dragged text follow their frames. */
+  private syncPreviews(): void {
+    for (const [proxy, { image }] of this.previews) {
+      const placed = util.qrDecompose(proxy.calcTransformMatrix());
+      image.set({ left: placed.translateX, top: placed.translateY, angle: placed.angle });
+      image.setCoords();
+      this.canvas.bringObjectToFront(image);
+    }
+  }
+
+  private clearPreview(proxy: Rect): void {
+    const preview = this.previews.get(proxy);
+    if (preview !== undefined) {
+      this.canvas.remove(preview.image);
+      this.previews.delete(proxy);
+    }
+  }
+
+  /** Hover frame and cursor: the edge of a text frame moves it, its inside is text. */
+  private updateHover(target: FabricObject | undefined, scene: Point): void {
+    const text = target !== undefined && (target instanceof Textbox || this.isProxy(target));
+    if (!text || this.tool !== 'select' || target === this.canvas.getActiveObject()) {
+      if (this.hover.visible) {
+        this.hover.set({ visible: false });
+        this.canvas.requestRenderAll();
+      }
+      return;
+    }
+    const center = target.getCenterPoint();
+    const width = target.width * target.scaleX;
+    const height = target.height * target.scaleY;
+    this.hover.set({
+      visible: true,
+      left: center.x,
+      top: center.y,
+      width,
+      height,
+      angle: target.angle,
+    });
+    this.hover.setCoords();
+    this.canvas.bringObjectToFront(this.hover);
+    const local = scene.transform(
+      util.invertTransform(
+        util.composeMatrix({ translateX: center.x, translateY: center.y, angle: target.angle }),
+      ),
+    );
+    const edge = EDGE_PIXELS / this.canvas.getZoom();
+    const nearEdge = Math.abs(local.x) > width / 2 - edge || Math.abs(local.y) > height / 2 - edge;
+    target.hoverCursor = nearEdge ? 'move' : 'text';
+    this.canvas.requestRenderAll();
+  }
+
+  private isProxy(target: FabricObject): target is Rect {
+    const id = this.ids.get(target);
+    return id !== undefined && this.proxies.get(id) === target;
   }
 
   /** Fabric caches glyph widths per family; drop anything measured before the font was loaded. */
@@ -338,6 +593,13 @@ export class FabricObjectLayer implements ObjectLayer {
       item.selectable = interactive;
       item.evented = interactive;
     }
+    // PDF text is picked by its own layer in the "edit text" tool; here only in "select".
+    for (const proxy of this.proxies.values()) {
+      proxy.selectable = selecting;
+      proxy.evented = selecting;
+      proxy.visible = selecting;
+    }
+    this.canvas.selection = selecting;
     const cursor =
       selecting || this.tool === 'edit-text'
         ? 'default'
@@ -384,8 +646,21 @@ export class FabricObjectLayer implements ObjectLayer {
   }
 
   private listen(): void {
-    this.canvas.on('object:modified', ({ target, action }) => {
+    this.canvas.on('object:modified', ({ target, action, transform }) => {
       this.clearGuides();
+      if ((target instanceof ActiveSelection || this.isProxy(target)) && transform !== undefined) {
+        // A group or PDF text only moves: report the move, the model then puts it in place.
+        const dx = target.left - transform.original.left;
+        const dy = target.top - transform.original.top;
+        const ids =
+          target instanceof ActiveSelection
+            ? target.getObjects().flatMap((o) => this.ids.get(o) ?? [])
+            : [this.ids.get(target) ?? ''];
+        if (action === 'drag' && (dx !== 0 || dy !== 0)) {
+          this.callbacks.onMove(ids, dx, dy);
+        }
+        return;
+      }
       const id = this.ids.get(target);
       // Fabric also reports the end of text editing as "modified"; that is handled separately.
       if (id === undefined || (target instanceof Textbox && action === undefined)) {
@@ -398,22 +673,45 @@ export class FabricObjectLayer implements ObjectLayer {
       }
       this.callbacks.onTransform(id, frame, action === 'drag' ? 'move' : 'transform');
     });
-    this.canvas.on('object:moving', ({ target }) => {
-      this.snap(target);
+    this.canvas.on('before:transform', ({ transform }) => {
+      const { target } = transform;
+      const moved = target instanceof ActiveSelection ? target.getObjects() : [target];
+      this.pendingPreviews.clear();
+      for (const object of moved) {
+        const image = this.isProxy(object) ? this.preparePreview(object) : null;
+        if (image !== null && this.isProxy(object)) {
+          this.pendingPreviews.set(object, image);
+        }
+      }
+    });
+    this.canvas.on('object:moving', ({ target, e }) => {
+      this.hover.set({ visible: false });
+      // Alt moves freely, without snapping to guides.
+      if (e.altKey) {
+        this.clearGuides();
+      } else {
+        this.snap(target);
+      }
+      this.showPreviews();
     });
     this.canvas.on('mouse:up', () => {
       this.clearGuides();
+      this.pendingPreviews.clear();
+      this.picking = false;
     });
     this.canvas.on('text:editing:exited', ({ target }) => {
       this.onEditingExited(target);
     });
     const onSelection = (): void => {
-      if (this.syncingSelection) {
+      if (this.syncingSelection || this.picking) {
         return;
       }
       const active = this.canvas.getActiveObject();
-      const id = active === undefined ? undefined : this.ids.get(active);
-      this.callbacks.onSelect(id === undefined ? [] : [id]);
+      if (active instanceof ActiveSelection) {
+        this.prepareGroup(active);
+      }
+      this.hover.set({ visible: false });
+      this.callbacks.onSelect(this.canvas.getActiveObjects().flatMap((o) => this.ids.get(o) ?? []));
     };
     this.canvas.on('selection:created', onSelection);
     this.canvas.on('selection:updated', onSelection);
@@ -423,14 +721,30 @@ export class FabricObjectLayer implements ObjectLayer {
       this.onPointerDown(event);
     });
     this.canvas.on('mouse:move', (event) => {
+      if (this.gesture === null && !('touches' in event.e) && event.e.buttons === 0) {
+        this.updateHover(event.target, event.scenePoint);
+      }
       this.onPointerMove(event);
+    });
+    this.canvas.on('mouse:out', () => {
+      if (this.hover.visible) {
+        this.hover.set({ visible: false });
+        this.canvas.requestRenderAll();
+      }
     });
     this.canvas.on('mouse:up', (event) => {
       this.onPointerUp(event);
     });
-    this.canvas.on('mouse:dblclick', () => {
+    this.canvas.on('mouse:dblclick', ({ target, scenePoint }) => {
       if (this.polygon !== null) {
         this.finishPolygon();
+        return;
+      }
+      if (target !== undefined && this.isProxy(target) && this.tool === 'select') {
+        this.callbacks.onEditTextProxy(this.ids.get(target) ?? '', {
+          x: scenePoint.x,
+          y: scenePoint.y,
+        });
       }
     });
   }
@@ -442,8 +756,12 @@ export class FabricObjectLayer implements ObjectLayer {
     const box = target.getBoundingRect();
     const others = [
       { x: 0, y: 0, width: this.pageSize.width, height: this.pageSize.height },
-      ...[...this.items.values()]
-        .filter((item) => item !== target)
+      ...[...this.items.values(), ...this.proxies.values()]
+        .filter(
+          (item) =>
+            item !== target &&
+            !(target instanceof ActiveSelection && target.getObjects().includes(item)),
+        )
         .map((item) => {
           const r = item.getBoundingRect();
           return { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -513,6 +831,7 @@ export class FabricObjectLayer implements ObjectLayer {
       case 'select':
         return;
       case 'eyedropper':
+        this.picking = true;
         this.callbacks.onPick(point);
         return;
       case 'edit-text':

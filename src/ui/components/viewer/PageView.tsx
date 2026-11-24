@@ -31,7 +31,8 @@ export function PageView(props: PageViewProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const version = usePageTextStore((s) => s.versions[pageIndex] ?? 0);
-  const editingText = useEditorStore((s) => s.tool === 'edit-text');
+  const editTool = useEditorStore((s) => s.tool === 'edit-text');
+  const editingHere = useEditorStore((s) => s.textEditing?.pageIndex === pageIndex);
   const state = usePageBitmap(documentId, pageIndex, renderScale, priority, version);
 
   useEffect(() => {
@@ -45,10 +46,11 @@ export function PageView(props: PageViewProps) {
       canvas.height = bitmap.height;
       canvas.getContext('2d')?.drawImage(bitmap.image, 0, 0);
       canvas.dataset.rendered = 'true';
+      usePageTextStore.getState().setDrawn(pageIndex, state.version);
     } catch {
       // The bitmap was released from the cache in the meantime; the next render replaces it.
     }
-  }, [state]);
+  }, [state, pageIndex]);
 
   return (
     <div
@@ -87,7 +89,7 @@ export function PageView(props: PageViewProps) {
       )}
       <LinkLayer documentId={documentId} pageIndex={pageIndex} zoom={zoom} />
       <PageObjectLayer page={page} zoom={zoom} />
-      {editingText && <TextEditLayer page={page} zoom={zoom} />}
+      {(editTool || editingHere) && <TextEditLayer page={page} zoom={zoom} blockOnly={!editTool} />}
     </div>
   );
 }

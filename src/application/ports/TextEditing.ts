@@ -8,6 +8,8 @@ export type Quad = readonly [Point, Point, Point, Point];
 /** One editable position of a line: a glyph of the PDF or a space read from a gap. */
 export interface TextUnitView {
   readonly kind: 'glyph' | 'space';
+  /** Index of the glyph in the page's content (stable while text is only moved), or null. */
+  readonly glyph: number | null;
   readonly text: string;
   /** A glyph without known meaning: kept as it is, can be deleted but is never guessed. */
   readonly atomic: boolean;
@@ -28,6 +30,8 @@ export interface TextUnitView {
   readonly tex: boolean;
   /** Written with a bundled fallback font (the original font lacked the character). */
   readonly fallback: boolean;
+  /** Fill colour of the glyph (#rrggbb), or null when it is not a plain gray/RGB/CMYK colour. */
+  readonly color: string | null;
 }
 
 export interface TextLineView {
@@ -51,6 +55,8 @@ export interface TextLineView {
 
 export interface TextBlockView {
   readonly index: number;
+  /** Lowest glyph index of the block: identifies it across moves (see TextTransform). */
+  readonly key: number;
   readonly lines: readonly number[];
   readonly quad: Quad;
 }

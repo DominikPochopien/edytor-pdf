@@ -28,6 +28,7 @@ export function LinkLayer({ documentId, pageIndex, zoom }: LinkLayerProps) {
           <button
             key={`${bbox.x},${bbox.y},${label}`}
             type="button"
+            data-pdf-link
             aria-label={label}
             title={label}
             className="absolute cursor-pointer rounded-sm hover:bg-accent-500/15 focus-visible:bg-accent-500/15"

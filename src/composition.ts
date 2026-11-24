@@ -10,6 +10,7 @@ import { BrowserLocalFonts } from './infrastructure/fonts/BrowserLocalFonts';
 import { WorkerPdfEngine } from './infrastructure/mupdf/WorkerPdfEngine';
 import type { BrowserSupport } from './infrastructure/platform/browserSupport';
 import { IdbRecentFilesStore } from './infrastructure/storage/IdbRecentFilesStore';
+import { pdfTextBlocks, userTextBlocks } from './infrastructure/text-blocks';
 import type { AppServices } from './ui/app/services';
 
 /** Memory for cached page bitmaps; older pages are released and re-rendered when needed. */
@@ -50,6 +51,10 @@ export function createServices(support: BrowserSupport, pickerDescription: strin
     fonts,
     fontInspector: engine,
     textEditing: engine,
+    textBlocks: ({ model, views, pages }) => [
+      pdfTextBlocks(views, pages),
+      userTextBlocks(model, pages, fonts),
+    ],
     localFonts: new BrowserLocalFonts(),
     newId: () => crypto.randomUUID(),
     recentFiles,

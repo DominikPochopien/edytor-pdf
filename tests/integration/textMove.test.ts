@@ -10,8 +10,11 @@ import { allFonts, openPage } from './textEditing';
 /** Margin (points) around the glyph boxes of a line: antialiasing and overhanging ink. */
 const INK_MARGIN = 1.5;
 
-function move(lines: readonly number[], dx: number, dy: number): TextTransform {
-  return { kind: 'transform', lines, matrix: [1, 0, 0, 1, dx, dy] };
+function move(state: PageState, lines: readonly number[], dx: number, dy: number): TextTransform {
+  const glyphs = lines.flatMap(
+    (l) => state.layout.lines[l]?.units.find((u) => u.glyph !== null)?.glyph ?? [],
+  );
+  return { kind: 'transform', glyphs, matrix: [1, 0, 0, 1, dx, dy] };
 }
 
 /** Box of the glyphs of the lines and of the rules drawn with them. */
@@ -132,7 +135,7 @@ describe('przesuwanie tekstu PDF (zmiana pozycjonowania glifów)', () => {
     const lines = c.lines(page.state);
     const applied = applyLineEdits(
       page.original,
-      [move(lines, c.dx, c.dy)],
+      [move(page.state, lines, c.dx, c.dy)],
       page.fonts,
       page.fallbacks,
     );

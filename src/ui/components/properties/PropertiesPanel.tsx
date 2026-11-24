@@ -2,8 +2,14 @@ import { useTranslation } from 'react-i18next';
 import type { EditorTool } from '../../../application/ports';
 import type { EditObject } from '../../../domain/objects';
 import { findObject } from '../../../domain/objects';
+import { useMemo } from 'react';
+import { isPdfBlockId } from '../../../domain/text-blocks';
+import { useServices } from '../../app/services';
 import { useEditorActions } from '../../hooks/useEditorActions';
 import { useEditorStore } from '../../store/editorStore';
+import { usePageTextStore } from '../../store/pageTextStore';
+import { useViewerStore } from '../../store/viewerStore';
+import { TextBlockPanel } from './TextBlockPanel';
 import { InkStyleSection } from './InkProperties';
 import { LineProperties } from './LineProperties';
 import { ArrangeSection, GeometrySection } from './sections';
@@ -86,8 +92,21 @@ export function PropertiesPanel() {
   const selection = useEditorStore((s) => s.selection);
   const model = useEditorStore((s) => s.snapshot.model);
   const tool = useEditorStore((s) => s.tool);
-  const selected = selection[0] === undefined ? undefined : findObject(model, selection[0]);
-  const showToolSettings = TOOLS_WITH_SETTINGS.includes(tool) && selected === undefined;
+  const { textBlocks } = useServices();
+  const views = usePageTextStore((s) => s.views);
+  const pages = useViewerStore((s) => s.document?.info.pages);
+  const several = selection.length > 1;
+  const first = several ? undefined : selection[0];
+  const selected = first === undefined ? undefined : findObject(model, first);
+  const pdfBlock = useMemo(() => {
+    if (first === undefined || !isPdfBlockId(first)) {
+      return null;
+    }
+    const adapters = textBlocks({ model, views, pages: (index) => pages?.[index] });
+    return adapters.find((a) => a.owns(first))?.block(first) ?? null;
+  }, [first, textBlocks, model, views, pages]);
+  const nothing = selected === undefined && pdfBlock === null && !several;
+  const showToolSettings = TOOLS_WITH_SETTINGS.includes(tool) && nothing;
 
   return (
     <aside
@@ -98,13 +117,26 @@ export function PropertiesPanel() {
       <h2 className="border-b border-neutral-200 px-4 py-2.5 text-sm font-semibold dark:border-neutral-700">
         {selected !== undefined
           ? t(titleKey(selected))
-          : showToolSettings
-            ? t('properties.toolSettings')
-            : t('properties.title')}
+          : pdfBlock !== null
+            ? t('textBlock.title')
+            : several
+              ? t('textBlock.selection')
+              : showToolSettings
+                ? t('properties.toolSettings')
+                : t('properties.title')}
       </h2>
       {showToolSettings && <ToolSettings tool={tool} />}
       {selected !== undefined && <ObjectProperties key={selected.id} object={selected} />}
-      {selected === undefined && !showToolSettings && (
+      {pdfBlock !== null && <TextBlockPanel key={pdfBlock.id} block={pdfBlock} />}
+      {several && (
+        <div className="space-y-2 p-4 text-sm" data-testid="selection-summary">
+          <p>{t('textBlock.selectionCount', { count: selection.length })}</p>
+          <p className="text-xs text-neutral-600 dark:text-neutral-300">
+            {t('textBlock.selectionHint')}
+          </p>
+        </div>
+      )}
+      {nothing && !showToolSettings && (
         <div className="space-y-3 p-4 text-sm text-neutral-600 dark:text-neutral-300">
           <p>{t('properties.empty')}</p>
           <p className="text-xs">{t('properties.hint')}</p>

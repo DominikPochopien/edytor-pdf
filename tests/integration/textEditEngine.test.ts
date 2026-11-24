@@ -150,7 +150,7 @@ describe('editing the page text through the engine', () => {
     const line = lineWith(view, 'Miejsce na obliczenia');
     const move: TextTransform = {
       kind: 'transform',
-      lines: [line.index],
+      glyphs: [line.units[0]?.glyph ?? -1],
       matrix: [1, 0, 0, 1, 50, 30],
     };
     const applied = unwrap(engine.setPageTextEdits(info.id, 0, [move]));

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { isPdfBlockId } from '../../domain/text-blocks';
 import type { EditorSnapshot } from '../../application/commands';
 import type { EditorTool } from '../../application/ports';
 import type { InkToolStyle, ShapeToolStyle } from '../../application/use-cases';
@@ -112,7 +113,8 @@ export const useEditorStore = create<EditorState & EditorActions>()((set, get) =
 
   setSnapshot: (snapshot) => {
     const existing = new Set(snapshot.model.objects.map((o) => o.id));
-    const selection = get().selection.filter((id) => existing.has(id));
+    // PDF text blocks are not objects of the model; their ids stay selected.
+    const selection = get().selection.filter((id) => existing.has(id) || isPdfBlockId(id));
     set({
       snapshot,
       selection: selection.length === get().selection.length ? get().selection : selection,

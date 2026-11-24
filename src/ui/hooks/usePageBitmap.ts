@@ -8,7 +8,7 @@ import { useServices } from '../app/services';
 
 export type PageBitmapState =
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly bitmap: PageBitmap }
+  | { readonly status: 'ready'; readonly bitmap: PageBitmap; readonly version: number }
   | { readonly status: 'error' };
 
 /**
@@ -25,7 +25,9 @@ export function usePageBitmap(
   const { images } = useServices();
   const [state, setState] = useState<PageBitmapState>(() => {
     const cached = images.peek(documentId, pageIndex, scale, version);
-    return cached === undefined ? { status: 'loading' } : { status: 'ready', bitmap: cached };
+    return cached === undefined
+      ? { status: 'loading' }
+      : { status: 'ready', bitmap: cached, version };
   });
 
   useEffect(() => {
@@ -34,7 +36,7 @@ export function usePageBitmap(
     task.promise.then(
       (bitmap) => {
         if (active) {
-          setState({ status: 'ready', bitmap });
+          setState({ status: 'ready', bitmap, version });
         }
       },
       (error: unknown) => {

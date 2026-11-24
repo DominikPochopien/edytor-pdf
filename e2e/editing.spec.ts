@@ -23,12 +23,15 @@ test('draws, selects, moves, undoes and redoes a rectangle', async ({ page }) =>
   await expect(page).toHaveTitle(/^\* edycja\.pdf/);
 
   // Drag the rectangle from its middle 50 points to the right (empty inside still grabs it).
+  // Alt turns off snapping to guides (page text edges would catch the rectangle).
   const grab = await pagePoint(page, 200, 350);
   await page.mouse.move(grab.x, grab.y);
+  await page.keyboard.down('Alt');
   await page.mouse.down();
   await page.mouse.move(grab.x + 25, grab.y, { steps: 3 });
   await page.mouse.move(grab.x + 50, grab.y, { steps: 3 });
   await page.mouse.up();
+  await page.keyboard.up('Alt');
   await expectProperty(page, 'prop-x', 150);
 
   await page.keyboard.press('Control+z');

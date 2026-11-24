@@ -12,6 +12,7 @@ import type {
   PdfTextEditing,
   PdfTextExtractor,
   RecentFilesStore,
+  TextBlockAdapters,
   TextLayoutEngine,
 } from '../../application/ports';
 import type { DocumentSession, IdGenerator } from '../../application/use-cases';
@@ -36,6 +37,8 @@ export interface AppServices {
   readonly fontInspector: FontInspector;
   /** Reading and replacing text that is already in the PDF. */
   readonly textEditing: PdfTextEditing;
+  /** User text boxes and PDF text seen alike (TextBlock). */
+  readonly textBlocks: TextBlockAdapters;
   readonly localFonts: LocalFontSource;
   readonly newId: IdGenerator;
   readonly recentFiles: RecentFilesStore;

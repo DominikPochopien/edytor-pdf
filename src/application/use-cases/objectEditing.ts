@@ -130,7 +130,8 @@ export function nudgeObjects(
   pages: PageLookup,
   dx: number,
   dy: number,
-  now: number,
+  /** Time of the move (ms) for merging arrow-key moves into one Undo step; null: no merging. */
+  now: number | null,
 ): Command | null {
   const before = selected(model, ids);
   const after = before.map((object) => {
@@ -142,11 +143,14 @@ export function nudgeObjects(
   if (before.length === 0) {
     return null;
   }
-  return new UpdateObjectsCommand(before, after, 'move', {
-    key: `nudge:${ids.join(',')}`,
-    at: now,
-    windowMs: MERGE_WINDOW_MS,
-  });
+  return new UpdateObjectsCommand(
+    before,
+    after,
+    'move',
+    now === null
+      ? undefined
+      : { key: `nudge:${ids.join(',')}`, at: now, windowMs: MERGE_WINDOW_MS },
+  );
 }
 
 export function removeSelection(model: EditModel, ids: readonly ObjectId[]): Command | null {

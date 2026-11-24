@@ -18,7 +18,8 @@ import {
   createReplacement,
   editText,
   substituteFont,
-  nudgeObjects,
+  moveBlockTo,
+  moveSelection,
   removeSelection,
   reorderObject,
   reshapeObject,
@@ -43,6 +44,7 @@ import { displaySize } from '../../domain/geometry';
 import { logDev } from '../app/devLog';
 import { useServices } from '../app/services';
 import { useEditorStore } from '../store/editorStore';
+import { usePageTextStore } from '../store/pageTextStore';
 import { useViewerStore } from '../store/viewerStore';
 
 export interface TextChange {
@@ -71,6 +73,10 @@ export interface EditorActions {
   readonly changeText: (id: ObjectId, change: TextChange) => Promise<void>;
   readonly pickColor: (color: HexColor) => void;
   readonly nudge: (dx: number, dy: number) => void;
+  /** Moves objects and/or PDF text by (dx, dy) display points (a drag). */
+  readonly move: (ids: readonly ObjectId[], dx: number, dy: number) => void;
+  /** Puts the centre of a text block (any source) at a point of display space. */
+  readonly moveBlockTo: (id: ObjectId, center: Point) => void;
   readonly removeSelected: () => void;
   readonly duplicateSelected: () => void;
   readonly copySelected: () => void;
@@ -117,11 +123,17 @@ const pageLookup: PageLookup = (pageIndex) =>
  * executed by the EditorSession, so it can be undone.
  */
 export function useEditorActions(): EditorActions {
-  const { editor, newId, fonts, loadTextLayout } = useServices();
+  const { editor, newId, fonts, loadTextLayout, textBlocks } = useServices();
 
   return useMemo<EditorActions>(() => {
     const model = () => editor.snapshot.model;
     const selection = () => useEditorStore.getState().selection;
+    const adapters = () =>
+      textBlocks({
+        model: model(),
+        views: usePageTextStore.getState().views,
+        pages: pageLookup,
+      });
     const run = (command: Command | null): void => {
       if (command !== null) {
         editor.execute(command);
@@ -314,7 +326,13 @@ export function useEditorActions(): EditorActions {
         }
       },
       nudge: (dx, dy) => {
-        run(nudgeObjects(model(), selection(), pageLookup, dx, dy, Date.now()));
+        run(moveSelection(adapters(), selection(), dx, dy, Date.now()));
+      },
+      move: (ids, dx, dy) => {
+        run(moveSelection(adapters(), ids, dx, dy, null));
+      },
+      moveBlockTo: (id, center) => {
+        run(moveBlockTo(adapters(), id, center));
       },
       removeSelected: () => {
         run(removeSelection(model(), selection()));
@@ -360,5 +378,5 @@ export function useEditorActions(): EditorActions {
         run(reshapeObject(model(), id, pageLookup, change, Date.now()));
       },
     };
-  }, [editor, newId, fonts, loadTextLayout]);
+  }, [editor, newId, fonts, loadTextLayout, textBlocks]);
 }

@@ -1098,8 +1098,11 @@ function solve(context: SolveContext): Solved {
 /** Moves (later: rotates) whole lines, keeping their glyphs. */
 export interface TextTransform {
   readonly kind: 'transform';
-  /** Line indices (TextLayout.lines of the state the operation applies to). */
-  readonly lines: readonly number[];
+  /**
+   * The lines containing these glyphs (indices in stream order) are transformed. Glyph indices
+   * do not change when text is moved, so a series of moves stays valid whatever the line order.
+   */
+  readonly glyphs: readonly number[];
   /** Affine transform of user space applied to the lines; only translations so far. */
   readonly matrix: Matrix;
 }
@@ -1204,23 +1207,26 @@ export function planTransform(
     return { ok: false, reason: 'unsupported', detail: 'only translations are supported' };
   }
   const by: Vector = { x: e, y: f };
-  if (length(by) < EPSILON || transform.lines.length === 0) {
+  const wanted = new Set(transform.glyphs);
+  const lines = state.layout.lines.filter((line) =>
+    line.units.some((u) => u.glyph !== null && wanted.has(u.glyph)),
+  );
+  if (lines.length === 0) {
+    return { ok: false, reason: 'unsupported', detail: 'no such lines' };
+  }
+  if (length(by) < EPSILON) {
     return unchanged;
   }
   const moved = new Set<number>();
   const modifications = emptyModifications();
-  for (const lineIndex of transform.lines) {
-    const line = state.layout.lines[lineIndex];
-    if (line === undefined) {
-      return { ok: false, reason: 'unsupported', detail: `no line ${lineIndex}` };
-    }
+  for (const line of lines) {
     for (const unit of line.units) {
       if (unit.glyph !== null) {
         moved.add(unit.glyph);
       }
     }
   }
-  for (const index of rulesOfLines(state, new Set(transform.lines))) {
+  for (const index of rulesOfLines(state, new Set(lines.map((l) => l.index)))) {
     const rule = state.text.rules[index];
     if (rule !== undefined) {
       translateRule(rule, by, modifications);
@@ -1256,8 +1262,8 @@ export function sameTextOp(a: PageTextOp, b: PageTextOp): boolean {
     return (
       isTransform(a) &&
       isTransform(b) &&
-      a.lines.length === b.lines.length &&
-      a.lines.every((l, i) => b.lines[i] === l) &&
+      a.glyphs.length === b.glyphs.length &&
+      a.glyphs.every((g, i) => b.glyphs[i] === g) &&
       a.matrix.every((v, i) => b.matrix[i] === v)
     );
   }
