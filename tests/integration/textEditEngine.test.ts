@@ -2,7 +2,7 @@ import * as mupdf from 'mupdf';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PageTextView, TextLineView } from '../../src/application/ports';
 import type { DocumentInfo } from '../../src/domain/document';
-import type { LineEdit } from '../../src/domain/pdf-text';
+import type { LineEdit, TextTransform } from '../../src/domain/pdf-text';
 import { MupdfEngine } from '../../src/infrastructure/mupdf/MupdfEngine';
 import { NO_EXPORT_RESOURCES } from '../../src/application/ports';
 import { samplePdf } from '../fixtures/pdfFactory';
@@ -141,5 +141,35 @@ describe('editing the page text through the engine', () => {
     if (QPDF_AVAILABLE) {
       expect(qpdfCheck(saved).status).toBe(0);
     }
+  });
+
+  it('moves a line through the open document; undo gives the original file', () => {
+    const original = samplePdf();
+    const info = open(original);
+    const view = unwrap(engine.getTextModel(info.id, 0));
+    const line = lineWith(view, 'Miejsce na obliczenia');
+    const move: TextTransform = {
+      kind: 'transform',
+      lines: [line.index],
+      matrix: [1, 0, 0, 1, 50, 30],
+    };
+    const applied = unwrap(engine.setPageTextEdits(info.id, 0, [move]));
+    expect(applied.status === 'ok' && applied.last?.ok).toBe(true);
+    if (applied.status !== 'ok') {
+      return;
+    }
+    // Display space: y grows downwards.
+    const after = lineWith(applied.view, 'Miejsce na obliczenia');
+    expect(after.origin.x).toBeCloseTo(line.origin.x + 50, 2);
+    expect(after.origin.y).toBeCloseTo(line.origin.y - 30, 2);
+    const saved = unwrap(
+      engine.exportDocument(info.id, [], NO_EXPORT_RESOURCES, [{ pageIndex: 0, edit: move }]),
+    );
+    expect(saved).not.toEqual(original);
+    if (QPDF_AVAILABLE) {
+      expect(qpdfCheck(saved).status).toBe(0);
+    }
+    unwrap(engine.setPageTextEdits(info.id, 0, []));
+    expect(unwrap(engine.exportDocument(info.id, [], NO_EXPORT_RESOURCES, []))).toEqual(original);
   });
 });

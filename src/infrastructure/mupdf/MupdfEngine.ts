@@ -16,7 +16,7 @@ import { normalizeRotation } from '../../domain/geometry';
 import type { ExportResources, FontCheck, PageTextView } from '../../application/ports';
 import type { EditObject, PageTextEdit } from '../../domain/objects';
 import { textEditsOnPage } from '../../domain/objects';
-import type { LineEdit } from '../../domain/pdf-text';
+import type { PageTextOp } from '../../domain/pdf-text';
 import type { ExportSource } from './documentExporter';
 import { DocumentExporter } from './documentExporter';
 import type { FontFileSource } from './fallbackFonts';
@@ -237,7 +237,7 @@ export class MupdfEngine {
   setPageTextEdits(
     id: DocumentId,
     pageIndex: number,
-    edits: readonly LineEdit[],
+    edits: readonly PageTextOp[],
   ): Result<TextEditsApplied> {
     return this.withPage(id, pageIndex, (_page, entry) => {
       const info = entry.info.pages[pageIndex];

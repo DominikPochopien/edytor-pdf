@@ -20,7 +20,7 @@ import type {
 } from '../../application/ports';
 import type { DocumentId, PageLink, SearchResult, TextLine } from '../../domain/document';
 import type { EditObject, PageTextEdit } from '../../domain/objects';
-import type { LineEdit } from '../../domain/pdf-text';
+import type { PageTextOp } from '../../domain/pdf-text';
 import type { PdfWorkerApi } from './pdf.worker';
 
 /** A broken or hostile file must not block the app forever. */
@@ -154,7 +154,7 @@ export class WorkerPdfEngine
   async setPageTextEdits(
     id: DocumentId,
     pageIndex: number,
-    edits: readonly LineEdit[],
+    edits: readonly PageTextOp[],
   ): Promise<TextEditsResult> {
     return unwrap(await this.remote.setPageTextEdits(id, pageIndex, edits));
   }

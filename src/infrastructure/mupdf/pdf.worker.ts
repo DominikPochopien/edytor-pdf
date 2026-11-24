@@ -11,7 +11,7 @@ import type {
   TextEditsResult,
 } from '../../application/ports';
 import type { EditObject, PageTextEdit } from '../../domain/objects';
-import type { LineEdit } from '../../domain/pdf-text';
+import type { PageTextOp } from '../../domain/pdf-text';
 import { BUNDLED_FAMILIES } from '../fonts/catalog';
 import { fetchWithProgress } from './fetchWithProgress';
 import type { EngineOpenResult } from './MupdfEngine';
@@ -47,7 +47,7 @@ const MAX_FONT_ROUNDS = 4;
 async function applyTextEdits(
   id: DocumentId,
   pageIndex: number,
-  edits: readonly LineEdit[],
+  edits: readonly PageTextOp[],
 ): Promise<Result<TextEditsResult>> {
   for (let round = 0; round < MAX_FONT_ROUNDS; round++) {
     const result = withEngine((e) => e.setPageTextEdits(id, pageIndex, edits));
@@ -138,7 +138,7 @@ const api = {
   async setPageTextEdits(
     id: DocumentId,
     pageIndex: number,
-    edits: readonly LineEdit[],
+    edits: readonly PageTextOp[],
   ): Promise<Result<TextEditsResult>> {
     return applyTextEdits(id, pageIndex, edits);
   },

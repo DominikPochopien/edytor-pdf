@@ -4,7 +4,7 @@ import { toAppError } from '../../application/errors';
 import type { PageTextView, TextLineView } from '../../application/ports';
 import type { DocumentId } from '../../domain/document';
 import { textEditsOnPage } from '../../domain/objects';
-import type { LineEdit, ScriptChoice } from '../../domain/pdf-text';
+import type { LineEdit, PageTextOp, ScriptChoice } from '../../domain/pdf-text';
 import { unitsToText } from '../../domain/pdf-text';
 import { logDev } from '../app/devLog';
 import type { AppServices } from '../app/services';
@@ -18,7 +18,7 @@ import { useViewerStore } from '../store/viewerStore';
 const RENDER_DEBOUNCE_MS = 100;
 
 /** Edits of each page as last sent to the engine (to skip duplicate updates). */
-const synced = new Map<number, readonly LineEdit[]>();
+const synced = new Map<number, readonly PageTextOp[]>();
 /** All engine calls for text run one after another, in order. */
 let queue: Promise<unknown> = Promise.resolve();
 const renderTimers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -42,7 +42,7 @@ function sendEdits(
   services: Pick<AppServices, 'textEditing' | 'images'>,
   documentId: DocumentId,
   pageIndex: number,
-  edits: readonly LineEdit[],
+  edits: readonly PageTextOp[],
 ): Promise<PageTextView | undefined> {
   synced.set(pageIndex, edits);
   return enqueue(() => services.textEditing.setPageTextEdits(documentId, pageIndex, edits)).then(
@@ -68,7 +68,7 @@ function sendEdits(
   );
 }
 
-function sameEdits(a: readonly LineEdit[] | undefined, b: readonly LineEdit[]): boolean {
+function sameEdits(a: readonly PageTextOp[] | undefined, b: readonly PageTextOp[]): boolean {
   return a?.length === b.length && a.every((edit, i) => edit === b[i]);
 }
 

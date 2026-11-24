@@ -1,11 +1,11 @@
-import type { LineEdit } from '../pdf-text';
+import type { PageTextOp } from '../pdf-text';
 import type { EditObject, ObjectId } from './types';
 
 /** All edits of a document, in drawing order (later objects are drawn on top). */
 /** One change of a page's own text (see domain/pdf-text): edits of a page apply in order. */
 export interface PageTextEdit {
   readonly pageIndex: number;
-  readonly edit: LineEdit;
+  readonly edit: PageTextOp;
 }
 
 export interface EditModel {
@@ -15,7 +15,7 @@ export interface EditModel {
 
 export const EMPTY_MODEL: EditModel = { objects: [], textEdits: [] };
 
-export function textEditsOnPage(model: EditModel, pageIndex: number): LineEdit[] {
+export function textEditsOnPage(model: EditModel, pageIndex: number): PageTextOp[] {
   return model.textEdits.filter((e) => e.pageIndex === pageIndex).map((e) => e.edit);
 }
 

@@ -78,6 +78,13 @@ const EPSILON = 0.005;
 const SEGMENT_GAP_EM = 1;
 const RULE_NEAR_EM = 1.2;
 const RULE_LEVEL_TOLERANCE_EM = 0.05;
+/** Rules thinner than this (em of the line) can belong to its text: underline, fraction bar. */
+const ASSOCIATED_RULE_THICKNESS_EM = 0.2;
+/** How far (em) a rule of the line may reach beyond its first and last unit. */
+const RULE_EXTENT_TOLERANCE_EM = 0.25;
+/** Vertical extent of a line's glyphs (em), for deciding which line a rule is drawn with. */
+const LINE_DESCENT_EM = 0.25;
+const LINE_ASCENT_EM = 0.9;
 const RADICAL_GAP_EM = 0.3;
 const PARALLEL = 0.999;
 const MAX_FIX_ITERATIONS = 96;
@@ -130,6 +137,24 @@ interface Modifications {
   readonly moves: Map<number, Vector>;
   readonly pathOperands: Map<number, number[]>;
   readonly removedRules: Set<number>;
+  /** T* operators rewritten as Td (with the leading and a correction, line matrix units). */
+  readonly starMoves: Map<number, { readonly leading: number; readonly change: Vector }>;
+  /** Absolute text matrices inserted before operations that had no positioning of their own. */
+  readonly insertedTm: Map<number, Matrix>;
+  /** Relative moves (Td) inserted before operations (' and ", which position themselves). */
+  readonly insertedTd: Map<number, Vector>;
+}
+
+function emptyModifications(): Modifications {
+  return {
+    kerns: new Map(),
+    moves: new Map(),
+    pathOperands: new Map(),
+    removedRules: new Set(),
+    starMoves: new Map(),
+    insertedTm: new Map(),
+    insertedTd: new Map(),
+  };
 }
 
 function stringItems(operation: Operation): readonly Operand[] {
@@ -312,6 +337,36 @@ function buildPatches(
         });
       }
     });
+  }
+  for (const [operationIndex, { leading, change }] of modifications.starMoves) {
+    const operation = operations[operationIndex];
+    if (operation?.operator === 'T*') {
+      patches.push({
+        start: operation.start,
+        end: operation.end,
+        bytes: asciiBytes(`${formatNumber(change.x)} ${formatNumber(-leading + change.y)} Td`),
+      });
+    }
+  }
+  for (const [operationIndex, matrix] of modifications.insertedTm) {
+    const operation = operations[operationIndex];
+    if (operation !== undefined) {
+      patches.push({
+        start: operation.start,
+        end: operation.start,
+        bytes: asciiBytes(`${matrix.map((v) => formatNumber(v)).join(' ')} Tm `),
+      });
+    }
+  }
+  for (const [operationIndex, move] of modifications.insertedTd) {
+    const operation = operations[operationIndex];
+    if (operation !== undefined) {
+      patches.push({
+        start: operation.start,
+        end: operation.start,
+        bytes: asciiBytes(`${formatNumber(move.x)} ${formatNumber(move.y)} Td `),
+      });
+    }
   }
   for (const [operationIndex, changes] of modifications.pathOperands) {
     const numbers = operations[operationIndex]?.operands.filter((o) => o.kind === 'number') ?? [];
@@ -684,12 +739,7 @@ export function planLineEdit(
 
   // Desired shifts along the line.
   const shifts = new Map<number, number>();
-  const modifications: Modifications = {
-    kerns: new Map(),
-    moves: new Map(),
-    pathOperands: new Map(),
-    removedRules: new Set(),
-  };
+  const modifications = emptyModifications();
   let tailShift = delta;
   let tailFrom = editStart;
   const structure = structureAt(state, line, anchor);
@@ -796,6 +846,69 @@ export function planLineEdit(
     return { x: glyph.origin.x + line.along.x * shift, y: glyph.origin.y + line.along.y * shift };
   };
 
+  const solved = solve({
+    state,
+    lookup,
+    glyphsOf,
+    elementKey,
+    removed,
+    insertion: { anchor, before, pieces },
+    touched,
+    mapIndex,
+    desired,
+    modifications,
+  });
+  return solved.ok
+    ? { ...solved, widthChange: delta, fallbackText, fallbacks: [...fallbacks] }
+    : solved;
+}
+
+interface SolveContext {
+  readonly state: PageState;
+  readonly lookup: FontLookup;
+  readonly glyphsOf: ReadonlyMap<string, PageGlyph[]>;
+  readonly elementKey: (g: PageGlyph) => string;
+  readonly removed: ReadonlySet<number>;
+  /** New glyphs written next to an anchor glyph (none for pure moves). */
+  readonly insertion: {
+    readonly anchor: PageGlyph | null;
+    readonly before: boolean;
+    readonly pieces: readonly InsertPiece[];
+  };
+  readonly touched: ReadonlySet<string>;
+  readonly mapIndex: (index: number) => number;
+  readonly desired: (glyph: PageGlyph) => Point;
+  readonly modifications: Modifications;
+}
+
+type Solved =
+  | { readonly ok: true; readonly bytes: Uint8Array; readonly patches: readonly Patch[] }
+  | {
+      readonly ok: false;
+      readonly reason: 'unsupported' | 'not-converged';
+      readonly detail: string;
+    };
+
+/**
+ * Finds the smallest changes of positioning (Td/TD/Tm, T* as Td, an inserted Tm, spacing numbers
+ * of TJ) that put every kept glyph where `desired` says: patch, interpret again, fix the first
+ * glyph that is off, repeat.
+ */
+function solve(context: SolveContext): Solved {
+  const {
+    state,
+    lookup,
+    glyphsOf,
+    elementKey,
+    removed,
+    touched,
+    mapIndex,
+    desired,
+    modifications,
+  } = context;
+  const { anchor, before, pieces } = context.insertion;
+  const glyphs = state.text.glyphs;
+  const insertedCount = pieces.filter((p) => p.glyph).length;
   let lastMismatch = '';
   for (let iteration = 0; iteration < MAX_FIX_ITERATIONS; iteration++) {
     const folded = new Map<string, number>();
@@ -817,6 +930,7 @@ export function planLineEdit(
         previous?.kind === 'number' &&
         firstKept?.index === glyph.index &&
         !(
+          anchor !== null &&
           elementKey(glyph) === elementKey(anchor) &&
           before &&
           anchor.index === glyph.index &&
@@ -831,7 +945,10 @@ export function planLineEdit(
     }
     for (const key of new Set([...touched, ...kernElements])) {
       const members = glyphsOf.get(key) ?? [];
-      const sample = members[0] ?? anchor;
+      const sample = members[0];
+      if (sample === undefined) {
+        continue;
+      }
       const operation = state.content.operations[sample.source.operation];
       const item =
         operation === undefined ? undefined : stringItems(operation)[sample.source.element];
@@ -840,7 +957,7 @@ export function planLineEdit(
       }
       const atoms: Atom[] = [];
       const memberState: RunState = { font: sample.font, size: sample.fontSize, rise: sample.rise };
-      const insertHere = key === elementKey(anchor);
+      const insertHere = anchor !== null && key === elementKey(anchor);
       for (const glyph of members) {
         if (insertHere && before && glyph.index === anchor.index) {
           atoms.push(...pieces.map((p) => p.atom));
@@ -890,14 +1007,7 @@ export function planLineEdit(
       return now === undefined || length(sub(now.origin, desired(glyph))) > EPSILON;
     });
     if (mismatch === undefined) {
-      return {
-        ok: true,
-        bytes,
-        patches,
-        widthChange: delta,
-        fallbackText,
-        fallbacks: [...fallbacks],
-      };
+      return { ok: true, bytes, patches };
     }
     const now = result.glyphs[mapIndex(mismatch.index)];
     if (now === undefined) {
@@ -912,12 +1022,18 @@ export function planLineEdit(
     const sameOperation = (g: PageGlyph): boolean =>
       g.source.operation === mismatch.source.operation;
     const insertedBefore =
+      anchor !== null &&
       insertedCount > 0 &&
       sameOperation(anchor) &&
       (before ? anchor.index <= mismatch.index : anchor.index < mismatch.index);
     const firstOfOperation =
       !insertedBefore &&
       !glyphs.some((g) => sameOperation(g) && g.index < mismatch.index && !removed.has(g.index));
+    const glyphSpace = multiply(mismatch.textMatrix, mismatch.ctm);
+    const inText = inverseLinear(glyphSpace, error);
+    // Along the line a spacing number is enough; across it the line must be positioned.
+    const across = mismatch.vertical ? inText.x : inText.y;
+    const operation = state.content.operations[mismatch.source.operation];
     if (
       positioning !== undefined &&
       firstOfOperation &&
@@ -925,16 +1041,48 @@ export function planLineEdit(
         positioning.operator === 'TD' ||
         positioning.operator === 'Tm')
     ) {
-      const space =
-        positioning.operator === 'Tm' ? mismatch.ctm : multiply(mismatch.textMatrix, mismatch.ctm);
+      const space = positioning.operator === 'Tm' ? mismatch.ctm : glyphSpace;
       const change = inverseLinear(space, error);
       const previous = modifications.moves.get(positioning.index) ?? { x: 0, y: 0 };
       modifications.moves.set(positioning.index, {
         x: previous.x + change.x,
         y: previous.y + change.y,
       });
+    } else if (positioning?.operator === 'T*' && firstOfOperation) {
+      const previous = modifications.starMoves.get(positioning.index)?.change ?? { x: 0, y: 0 };
+      modifications.starMoves.set(positioning.index, {
+        leading: mismatch.leading,
+        change: { x: previous.x + inText.x, y: previous.y + inText.y },
+      });
+    } else if (
+      (positioning?.operator === "'" || positioning?.operator === '"') &&
+      firstOfOperation
+    ) {
+      // ' and " move to the next line themselves: a Td before them shifts that line.
+      const previous = modifications.insertedTd.get(positioning.index) ?? { x: 0, y: 0 };
+      modifications.insertedTd.set(positioning.index, {
+        x: previous.x + inText.x,
+        y: previous.y + inText.y,
+      });
+    } else if (
+      Math.abs(across) > EPSILON &&
+      firstOfOperation &&
+      positioning === undefined &&
+      operation !== undefined &&
+      (operation.operator === 'Tj' || operation.operator === 'TJ')
+    ) {
+      // No positioning operator of its own: an absolute Tm is inserted before the operation.
+      const previous = modifications.insertedTm.get(operation.index) ?? mismatch.textMatrix;
+      const d = inverseLinear(mismatch.ctm, error);
+      const [a, b, c, dd, e, f] = previous;
+      modifications.insertedTm.set(operation.index, [a, b, c, dd, e + d.x, f + d.y]);
+    } else if (Math.abs(across) > EPSILON) {
+      return {
+        ok: false,
+        reason: 'unsupported',
+        detail: `glyph ${mismatch.index} cannot move across its line`,
+      };
     } else {
-      const inText = inverseLinear(multiply(mismatch.textMatrix, mismatch.ctm), error);
       const value = mismatch.vertical
         ? (-inText.y * THOUSAND) / mismatch.fontSize
         : (-inText.x * THOUSAND) / (mismatch.fontSize * mismatch.horizontalScale);
@@ -945,6 +1093,193 @@ export function planLineEdit(
     }
   }
   return { ok: false, reason: 'not-converged', detail: lastMismatch };
+}
+
+/** Moves (later: rotates) whole lines, keeping their glyphs. */
+export interface TextTransform {
+  readonly kind: 'transform';
+  /** Line indices (TextLayout.lines of the state the operation applies to). */
+  readonly lines: readonly number[];
+  /** Affine transform of user space applied to the lines; only translations so far. */
+  readonly matrix: Matrix;
+}
+
+/** An operation on the text of a page: an edit of characters or a transform of lines. */
+export type PageTextOp = LineEdit | TextTransform;
+
+export function isTransform(op: PageTextOp): op is TextTransform {
+  return 'kind' in op;
+}
+
+/** How far (em of the line) a rule may be from the line's vertical extent to belong to it. */
+function ruleDistance(rule: PageRule, line: TextLine): number | null {
+  const direction = sub(rule.to, rule.from);
+  if (
+    line.units.length === 0 ||
+    length(direction) === 0 ||
+    Math.abs(dot(direction, line.along)) / length(direction) < PARALLEL ||
+    rule.thickness > ASSOCIATED_RULE_THICKNESS_EM * line.em
+  ) {
+    return null;
+  }
+  const tolerance = RULE_EXTENT_TOLERANCE_EM * line.em;
+  const box = lineBox([rule.from, rule.to], line);
+  const level = (box.u0 + box.u1) / 2;
+  // Units are not in order along the line (a denominator follows its numerator).
+  const start = Math.min(...line.units.map((u) => u.start));
+  const end = Math.max(...line.units.map((u) => u.end));
+  if (
+    level <= -RULE_NEAR_EM * line.em ||
+    level >= 2 * RULE_NEAR_EM * line.em ||
+    box.a0 < start - tolerance ||
+    box.a1 > end + tolerance
+  ) {
+    return null;
+  }
+  const below = -LINE_DESCENT_EM * line.em - level;
+  const above = level - LINE_ASCENT_EM * line.em;
+  return Math.max(0, below, above) / line.em;
+}
+
+/**
+ * Rules (underlines, fraction and root bars) drawn as part of a line move with it. A rule near
+ * two lines belongs to the closer one; long rules (table borders) belong to none.
+ */
+function rulesOfLines(state: PageState, lines: ReadonlySet<number>): number[] {
+  const found: number[] = [];
+  state.text.rules.forEach((rule, index) => {
+    let best: { line: number; distance: number } | null = null;
+    for (const line of state.layout.lines) {
+      const distance = ruleDistance(rule, line);
+      if (distance !== null && (best === null || distance < best.distance)) {
+        best = { line: line.index, distance };
+      }
+    }
+    if (best !== null && lines.has(best.line)) {
+      found.push(index);
+    }
+  });
+  return found;
+}
+
+/** Translates the geometry operands of a rule by a user-space vector. */
+function translateRule(rule: PageRule, by: Vector, modifications: Modifications): void {
+  const v = inverseLinear(rule.ctm, by);
+  const operations = rule.kind === 'stroke' ? rule.operations : rule.operations.slice(0, 1);
+  for (const op of operations) {
+    const previous = modifications.pathOperands.get(op) ?? [];
+    const next = [(previous[0] ?? 0) + v.x, (previous[1] ?? 0) + v.y];
+    modifications.pathOperands.set(
+      op,
+      rule.kind === 'rect' ? [...next, previous[2] ?? 0, previous[3] ?? 0] : next,
+    );
+  }
+}
+
+/**
+ * Moves lines by changing only how their glyphs are positioned (Td/TD/Tm, T* as Td, an inserted
+ * Tm, spacing numbers) and the operands of their rules: nothing is covered, nothing redrawn, all
+ * other glyphs stay where they are.
+ */
+export function planTransform(
+  state: PageState,
+  fonts: FontLookup,
+  transform: TextTransform,
+): EditResult {
+  const [a, b, c, d, e, f] = transform.matrix;
+  const unchanged = {
+    ok: true,
+    bytes: state.content.bytes,
+    patches: [],
+    widthChange: 0,
+    fallbackText: '',
+    fallbacks: [],
+  } as const;
+  if (
+    Math.abs(a - 1) > EPSILON ||
+    Math.abs(b) > EPSILON ||
+    Math.abs(c) > EPSILON ||
+    Math.abs(d - 1) > EPSILON
+  ) {
+    return { ok: false, reason: 'unsupported', detail: 'only translations are supported' };
+  }
+  const by: Vector = { x: e, y: f };
+  if (length(by) < EPSILON || transform.lines.length === 0) {
+    return unchanged;
+  }
+  const moved = new Set<number>();
+  const modifications = emptyModifications();
+  for (const lineIndex of transform.lines) {
+    const line = state.layout.lines[lineIndex];
+    if (line === undefined) {
+      return { ok: false, reason: 'unsupported', detail: `no line ${lineIndex}` };
+    }
+    for (const unit of line.units) {
+      if (unit.glyph !== null) {
+        moved.add(unit.glyph);
+      }
+    }
+  }
+  for (const index of rulesOfLines(state, new Set(transform.lines))) {
+    const rule = state.text.rules[index];
+    if (rule !== undefined) {
+      translateRule(rule, by, modifications);
+    }
+  }
+  const elementKey = (g: PageGlyph): string => `${g.source.operation}:${g.source.element}`;
+  const glyphsOf = new Map<string, PageGlyph[]>();
+  for (const glyph of state.text.glyphs) {
+    const key = elementKey(glyph);
+    glyphsOf.set(key, [...(glyphsOf.get(key) ?? []), glyph]);
+  }
+  const solved = solve({
+    state,
+    lookup: fonts,
+    glyphsOf,
+    elementKey,
+    removed: new Set(),
+    insertion: { anchor: null, before: false, pieces: [] },
+    touched: new Set(),
+    mapIndex: (index) => index,
+    desired: (glyph) =>
+      moved.has(glyph.index)
+        ? { x: glyph.origin.x + by.x, y: glyph.origin.y + by.y }
+        : glyph.origin,
+    modifications,
+  });
+  return solved.ok ? { ...unchanged, ...solved } : solved;
+}
+
+/** Whether two operations are the same (so a cached result can be reused). */
+export function sameTextOp(a: PageTextOp, b: PageTextOp): boolean {
+  if (isTransform(a) || isTransform(b)) {
+    return (
+      isTransform(a) &&
+      isTransform(b) &&
+      a.lines.length === b.lines.length &&
+      a.lines.every((l, i) => b.lines[i] === l) &&
+      a.matrix.every((v, i) => b.matrix[i] === v)
+    );
+  }
+  return (
+    a.line === b.line &&
+    a.from === b.from &&
+    a.to === b.to &&
+    a.text === b.text &&
+    (a.script ?? 'auto') === (b.script ?? 'auto')
+  );
+}
+
+/** Applies one operation to a page state. */
+export function planTextOp(
+  state: PageState,
+  fonts: FontLookup,
+  fallback: FallbackProvider,
+  op: PageTextOp,
+): EditResult {
+  return isTransform(op)
+    ? planTransform(state, fonts, op)
+    : planLineEdit(state, fonts, fallback, op);
 }
 
 /** Parses and analyses a content stream. */
@@ -968,7 +1303,7 @@ export interface AppliedEdits {
  */
 export function applyLineEdits(
   original: Uint8Array,
-  edits: readonly LineEdit[],
+  edits: readonly PageTextOp[],
   fonts: FontLookup,
   fallback: FallbackProvider,
   start?: {
@@ -984,7 +1319,7 @@ export function applyLineEdits(
   const results: EditResult[] = [];
   const used = new Set(start?.fallbacks ?? []);
   for (const edit of edits.slice(start?.done ?? 0)) {
-    const result = planLineEdit(state, lookup, fallback, edit);
+    const result = planTextOp(state, lookup, fallback, edit);
     results.push(result);
     if (result.ok && result.patches.length > 0) {
       bytes = result.bytes;

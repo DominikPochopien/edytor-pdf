@@ -1,5 +1,5 @@
 import type { EditModel, PageTextEdit } from '../../domain/objects';
-import type { LineEdit } from '../../domain/pdf-text';
+import type { PageTextOp } from '../../domain/pdf-text';
 import type { Command } from './Command';
 
 /** One change of the page's own text (characters typed, deleted or replaced). */
@@ -7,7 +7,7 @@ export class TextEditCommand implements Command {
   readonly label = 'edit-text' as const;
   private readonly entry: PageTextEdit;
 
-  constructor(pageIndex: number, edit: LineEdit) {
+  constructor(pageIndex: number, edit: PageTextOp) {
     this.entry = { pageIndex, edit };
   }
 

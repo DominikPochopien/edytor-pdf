@@ -61,14 +61,20 @@ class PdfBuilder {
     return this.doc.saveToBuffer(options).asUint8Array().slice();
   }
 
-  private textOperator(run: TextRun): string {
+  /** The text as a hex string of glyph codes of the page font (F1). */
+  encode(text: string): string {
     let hex = '';
-    for (const char of run.text) {
+    for (const char of text) {
       hex += this.font
         .encodeCharacter(char.codePointAt(0) ?? 0)
         .toString(16)
         .padStart(4, '0');
     }
+    return `<${hex}>`;
+  }
+
+  private textOperator(run: TextRun): string {
+    const hex = this.encode(run.text).slice(1, -1);
     const mode = run.invisible === true ? '3 Tr ' : '';
     const [a, b, c, d] = run.matrix ?? [1, 0, 0, 1];
     return `BT ${mode}/F1 ${run.size ?? 14} Tf ${a} ${b} ${c} ${d} ${run.x} ${run.y} Tm <${hex}> Tj ET`;
@@ -267,4 +273,58 @@ export function trueTypePdf(): Uint8Array {
   );
   doc.insertPage(-1, page);
   return doc.saveToBuffer('compress').asUint8Array().slice();
+}
+
+/** Geometry of tablePdf: a header row with a gray background, cell borders, two body rows. */
+export const TABLE = {
+  left: 72,
+  right: 372,
+  rows: [620, 600, 580, 560],
+  columns: [72, 172, 272, 372],
+  header: ['Imię', 'Nazwisko', 'Wynik'],
+  body: [
+    ['Anna', 'Nowak', '5'],
+    ['Łukasz', 'Żak', '4'],
+  ],
+} as const;
+
+/**
+ * A table as generators write it: gray header background (re f), each border one stroked line,
+ * and all cell texts in one BT positioned by relative Td (moving the header moves the rows unless
+ * that is compensated). Without the header the text of the header row is left out.
+ */
+export function tablePdf(withHeader = true): Uint8Array {
+  const builder = new PdfBuilder();
+  const { left, right, rows, columns } = TABLE;
+  const [top, headerBottom] = rows;
+  const bottom = rows[rows.length - 1] ?? 0;
+  const lines = [
+    ...rows.map((y) => `${left} ${y} m ${right} ${y} l S`),
+    ...columns.map((x) => `${x} ${bottom} m ${x} ${top} l S`),
+  ];
+  const cell = 100;
+  const rowStep = 20;
+  const textRows = [...(withHeader ? [TABLE.header] : []), ...TABLE.body];
+  const firstY = withHeader ? headerBottom + 6 : headerBottom - rowStep + 6;
+  const text = textRows
+    .map((row, r) =>
+      row
+        .map((t, c) => {
+          const move =
+            c === 0
+              ? r === 0
+                ? `${left + 6} ${firstY} Td`
+                : `${-2 * cell} ${-rowStep} Td`
+              : `${cell} 0 Td`;
+          return `${move} ${builder.encode(t)} Tj`;
+        })
+        .join(' '),
+    )
+    .join(' ');
+  const content = [
+    `q 0.85 g ${left} ${headerBottom} ${right - left} ${top - headerBottom} re f Q`,
+    `0.5 w ${lines.join(' ')}`,
+    `BT /F1 11 Tf ${text} ET`,
+  ].join('\n');
+  return builder.addPage([], { before: content }).save();
 }

@@ -1,6 +1,6 @@
 import type { DocumentId } from '../../domain/document';
 import type { Point } from '../../domain/geometry';
-import type { LineEdit, Script } from '../../domain/pdf-text';
+import type { PageTextOp, Script } from '../../domain/pdf-text';
 
 /** Corners in display space: bottom-left, bottom-right, top-right, top-left (of the text). */
 export type Quad = readonly [Point, Point, Point, Point];
@@ -83,6 +83,6 @@ export interface PdfTextEditing {
   setPageTextEdits(
     id: DocumentId,
     pageIndex: number,
-    edits: readonly LineEdit[],
+    edits: readonly PageTextOp[],
   ): Promise<TextEditsResult>;
 }

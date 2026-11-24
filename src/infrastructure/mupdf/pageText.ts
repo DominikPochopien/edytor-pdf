@@ -6,14 +6,15 @@ import type { Patch } from '../../domain/pdf-content';
 import type {
   EditResult,
   FontLookup,
-  LineEdit,
+  PageTextOp,
   PageState,
   PdfFontData,
 } from '../../domain/pdf-text';
 import {
   analysePage,
   glyphAxes,
-  planLineEdit,
+  planTextOp,
+  sameTextOp,
   texFamily,
   unitsToText,
 } from '../../domain/pdf-text';
@@ -29,7 +30,7 @@ const HEX_DIGITS = 4;
 const SUBSET_PREFIX = /^[A-Z]{6}\+/;
 
 interface Step {
-  readonly edit: LineEdit;
+  readonly edit: PageTextOp;
   readonly bytes: Uint8Array;
   readonly state: PageState;
   readonly boundaries: readonly number[];
@@ -90,16 +91,6 @@ function mapOffset(position: number, patches: readonly Patch[]): number {
   return position + shift;
 }
 
-function sameEdit(a: LineEdit, b: LineEdit): boolean {
-  return (
-    a.line === b.line &&
-    a.from === b.from &&
-    a.to === b.to &&
-    a.text === b.text &&
-    (a.script ?? 'auto') === (b.script ?? 'auto')
-  );
-}
-
 function cleanName(font: PdfFontData | null): string {
   return (font?.baseFont ?? '').replace(SUBSET_PREFIX, '');
 }
@@ -130,13 +121,13 @@ export class TextEditStore {
   }
 
   /** Applies the page's edits (reusing the states of a common prefix) and updates `doc`. */
-  apply(doc: Mupdf.PDFDocument, page: PageInfo, edits: readonly LineEdit[]): TextEditsApplied {
+  apply(doc: Mupdf.PDFDocument, page: PageInfo, edits: readonly PageTextOp[]): TextEditsApplied {
     const session = this.session(doc, page.index);
     let common = 0;
     for (; common < Math.min(session.steps.length, edits.length); common++) {
       const step = session.steps[common];
       const edit = edits[common];
-      if (step === undefined || edit === undefined || !sameEdit(step.edit, edit)) {
+      if (step === undefined || edit === undefined || !sameTextOp(step.edit, edit)) {
         break;
       }
     }
@@ -146,7 +137,7 @@ export class TextEditStore {
       const state = previous?.state ?? session.initial;
       const bytes = previous?.bytes ?? session.joined;
       const boundaries = previous?.boundaries ?? session.boundaries;
-      const result = planLineEdit(state, session.fonts, session.fallbacks, edit);
+      const result = planTextOp(state, session.fonts, session.fallbacks, edit);
       if (!result.ok && session.fallbacks.requested.size > 0) {
         return { status: 'needs-fonts', keys: [...session.fallbacks.requested] };
       }
