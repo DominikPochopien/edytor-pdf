@@ -14,8 +14,8 @@ import { codeBytes, codeFor, glyphWidth, SPACE_CODE, verticalMetrics } from './f
 import type { FontLookup, PageGlyph, PageRule, PageText } from './interpreter';
 import { interpretText } from './interpreter';
 import { texFamily } from './glyphNames';
-import type { LineUnit, Script, TextLayout, TextLine, Vector } from './layout';
-import { layoutText } from './layout';
+import type { GlyphGroups, LineUnit, Script, TextLayout, TextLine, Vector } from './layout';
+import { groupsOf, layoutText } from './layout';
 
 export type ScriptChoice = 'auto' | Script;
 
@@ -53,6 +53,8 @@ export interface PageState {
   readonly content: ParsedContent;
   readonly text: PageText;
   readonly layout: TextLayout;
+  /** Original line and block of each glyph (see GlyphGroups). */
+  readonly groups: GlyphGroups;
 }
 
 export type EditResult =
@@ -66,6 +68,8 @@ export type EditResult =
       /** Characters written with a fallback font, and the fonts used. */
       readonly fallbackText: string;
       readonly fallbacks: readonly string[];
+      /** New index of each old glyph (null: removed); absent when indices do not change. */
+      readonly glyphMap?: (index: number) => number | null;
     }
   | {
       readonly ok: false;
@@ -122,7 +126,9 @@ interface RunState {
 
 type Atom =
   | { readonly kind: 'bytes'; readonly bytes: Uint8Array; readonly state: RunState }
-  | { readonly kind: 'kern'; readonly value: number; readonly state?: RunState };
+  | { readonly kind: 'kern'; readonly value: number; readonly state?: RunState }
+  /** Ends the TJ, sets an absolute text matrix and opens a new TJ (a line break). */
+  | { readonly kind: 'break'; readonly matrix: Matrix };
 
 interface InsertPiece {
   readonly atom: Atom;
@@ -143,6 +149,8 @@ interface Modifications {
   readonly insertedTm: Map<number, Matrix>;
   /** Relative moves (Td) inserted before operations (' and ", which position themselves). */
   readonly insertedTd: Map<number, Vector>;
+  /** Text matrices set right before glyphs inside a text operation (the operation is split). */
+  readonly breaks: Map<number, Matrix>;
 }
 
 function emptyModifications(): Modifications {
@@ -154,6 +162,7 @@ function emptyModifications(): Modifications {
     starMoves: new Map(),
     insertedTm: new Map(),
     insertedTd: new Map(),
+    breaks: new Map(),
   };
 }
 
@@ -220,6 +229,12 @@ function emitAtoms(
     breaks = true;
   };
   for (const atom of atoms) {
+    if (atom.kind === 'break') {
+      flush();
+      out.push(`] TJ ${atom.matrix.map((v) => formatNumber(v)).join(' ')} Tm [`);
+      breaks = true;
+      continue;
+    }
     if (atom.kind === 'kern') {
       // TJ numbers are thousandths of the current font size.
       if (atom.state !== undefined && !sameState(atom.state, state)) {
@@ -859,7 +874,13 @@ export function planLineEdit(
     modifications,
   });
   return solved.ok
-    ? { ...solved, widthChange: delta, fallbackText, fallbacks: [...fallbacks] }
+    ? {
+        ...solved,
+        widthChange: delta,
+        fallbackText,
+        fallbacks: [...fallbacks],
+        glyphMap: (index: number) => (removed.has(index) ? null : mapIndex(index)),
+      }
     : solved;
 }
 
@@ -879,6 +900,8 @@ interface SolveContext {
   readonly mapIndex: (index: number) => number;
   readonly desired: (glyph: PageGlyph) => Point;
   readonly modifications: Modifications;
+  /** Text operations may be split so that part of their glyphs goes to another line. */
+  readonly allowBreaks?: boolean;
 }
 
 type Solved =
@@ -943,7 +966,11 @@ function solve(context: SolveContext): Solved {
         kernElements.add(elementKey(glyph));
       }
     }
-    for (const key of new Set([...touched, ...kernElements])) {
+    const breakElements = [...modifications.breaks.keys()].flatMap((index) => {
+      const glyph = glyphs[index];
+      return glyph === undefined ? [] : [elementKey(glyph)];
+    });
+    for (const key of new Set([...touched, ...kernElements, ...breakElements])) {
       const members = glyphsOf.get(key) ?? [];
       const sample = members[0];
       if (sample === undefined) {
@@ -963,6 +990,10 @@ function solve(context: SolveContext): Solved {
           atoms.push(...pieces.map((p) => p.atom));
         }
         if (!removed.has(glyph.index)) {
+          const split = modifications.breaks.get(glyph.index);
+          if (split !== undefined) {
+            atoms.push({ kind: 'break', matrix: split });
+          }
           const kern = modifications.kerns.get(glyph.index) ?? 0;
           const foldedHere =
             folded.has(`${glyph.source.operation}:${glyph.source.element - 1}`) &&
@@ -1034,7 +1065,13 @@ function solve(context: SolveContext): Solved {
     // Along the line a spacing number is enough; across it the line must be positioned.
     const across = mismatch.vertical ? inText.x : inText.y;
     const operation = state.content.operations[mismatch.source.operation];
-    if (
+    const splitAt = modifications.breaks.get(mismatch.index);
+    if (splitAt !== undefined) {
+      // The glyph already starts a new piece of its operation: correct that piece's matrix.
+      const d = inverseLinear(mismatch.ctm, error);
+      const [a, b, c, dd, e, f] = splitAt;
+      modifications.breaks.set(mismatch.index, [a, b, c, dd, e + d.x, f + d.y]);
+    } else if (
       positioning !== undefined &&
       firstOfOperation &&
       (positioning.operator === 'Td' ||
@@ -1076,6 +1113,21 @@ function solve(context: SolveContext): Solved {
       const d = inverseLinear(mismatch.ctm, error);
       const [a, b, c, dd, e, f] = previous;
       modifications.insertedTm.set(operation.index, [a, b, c, dd, e + d.x, f + d.y]);
+    } else if (
+      Math.abs(across) > EPSILON &&
+      context.allowBreaks === true &&
+      !firstOfOperation &&
+      !mismatch.vertical &&
+      operation !== undefined &&
+      (operation.operator === 'Tj' ||
+        operation.operator === 'TJ' ||
+        operation.operator === "'" ||
+        operation.operator === '"')
+    ) {
+      // A glyph inside an operation goes to another line: the operation is split before it.
+      const d = inverseLinear(mismatch.ctm, error);
+      const [a, b, c, dd, e, f] = mismatch.textMatrix;
+      modifications.breaks.set(mismatch.index, [a, b, c, dd, e + d.x, f + d.y]);
     } else if (Math.abs(across) > EPSILON) {
       return {
         ok: false,
@@ -1107,11 +1159,94 @@ export interface TextTransform {
   readonly matrix: Matrix;
 }
 
-/** An operation on the text of a page: an edit of characters or a transform of lines. */
-export type PageTextOp = LineEdit | TextTransform;
+/**
+ * A line break (Enter): groups of glyphs are moved by their own vectors (user space), e.g. the
+ * end of a line to the start of a new line below it and the following lines further down.
+ * Text operations are split where a group starts in the middle of one.
+ */
+export interface TextBreak {
+  readonly kind: 'break';
+  readonly moves: readonly { readonly glyphs: readonly number[]; readonly by: Vector }[];
+}
+
+/** An operation on the text of a page: an edit of characters, a transform of lines, a break. */
+export type PageTextOp = LineEdit | TextTransform | TextBreak;
 
 export function isTransform(op: PageTextOp): op is TextTransform {
-  return 'kind' in op;
+  return 'kind' in op && op.kind === 'transform';
+}
+
+export function isBreak(op: PageTextOp): op is TextBreak {
+  return 'kind' in op && op.kind === 'break';
+}
+
+/** Moves the glyphs of a line break (see TextBreak); rules of whole moved lines go along. */
+export function planBreak(state: PageState, fonts: FontLookup, op: TextBreak): EditResult {
+  const unchanged = {
+    ok: true,
+    bytes: state.content.bytes,
+    patches: [],
+    widthChange: 0,
+    fallbackText: '',
+    fallbacks: [],
+  } as const;
+  const shift = new Map<number, Vector>();
+  for (const move of op.moves) {
+    if (length(move.by) < EPSILON) {
+      continue;
+    }
+    for (const glyph of move.glyphs) {
+      shift.set(glyph, move.by);
+    }
+  }
+  if (shift.size === 0) {
+    return unchanged;
+  }
+  if ([...shift.keys()].some((g) => state.text.glyphs[g] === undefined)) {
+    return { ok: false, reason: 'unsupported', detail: 'no such glyphs' };
+  }
+  const modifications = emptyModifications();
+  for (const move of op.moves) {
+    const group = new Set(move.glyphs);
+    const whole = state.layout.lines.filter(
+      (line) =>
+        line.units.some((u) => u.glyph !== null) &&
+        line.units.every((u) => u.glyph === null || group.has(u.glyph)),
+    );
+    if (whole.length > 0 && length(move.by) >= EPSILON) {
+      for (const index of rulesOfLines(state, new Set(whole.map((l) => l.index)))) {
+        const rule = state.text.rules[index];
+        if (rule !== undefined) {
+          translateRule(rule, move.by, modifications);
+        }
+      }
+    }
+  }
+  const elementKey = (g: PageGlyph): string => `${g.source.operation}:${g.source.element}`;
+  const glyphsOf = new Map<string, PageGlyph[]>();
+  for (const glyph of state.text.glyphs) {
+    const key = elementKey(glyph);
+    glyphsOf.set(key, [...(glyphsOf.get(key) ?? []), glyph]);
+  }
+  const solved = solve({
+    state,
+    lookup: fonts,
+    glyphsOf,
+    elementKey,
+    removed: new Set(),
+    insertion: { anchor: null, before: false, pieces: [] },
+    touched: new Set(),
+    mapIndex: (index) => index,
+    desired: (glyph) => {
+      const by = shift.get(glyph.index);
+      return by === undefined
+        ? glyph.origin
+        : { x: glyph.origin.x + by.x, y: glyph.origin.y + by.y };
+    },
+    modifications,
+    allowBreaks: true,
+  });
+  return solved.ok ? { ...unchanged, ...solved } : solved;
 }
 
 /** How far (em of the line) a rule may be from the line's vertical extent to belong to it. */
@@ -1258,6 +1393,22 @@ export function planTransform(
 
 /** Whether two operations are the same (so a cached result can be reused). */
 export function sameTextOp(a: PageTextOp, b: PageTextOp): boolean {
+  if (isBreak(a) || isBreak(b)) {
+    return (
+      isBreak(a) &&
+      isBreak(b) &&
+      a.moves.length === b.moves.length &&
+      a.moves.every((m, i) => {
+        const other = b.moves[i];
+        return (
+          other?.by.x === m.by.x &&
+          m.by.y === other.by.y &&
+          m.glyphs.length === other.glyphs.length &&
+          m.glyphs.every((g, j) => other.glyphs[j] === g)
+        );
+      })
+    );
+  }
   if (isTransform(a) || isTransform(b)) {
     return (
       isTransform(a) &&
@@ -1283,16 +1434,39 @@ export function planTextOp(
   fallback: FallbackProvider,
   op: PageTextOp,
 ): EditResult {
+  if (isBreak(op)) {
+    return planBreak(state, fonts, op);
+  }
   return isTransform(op)
     ? planTransform(state, fonts, op)
     : planLineEdit(state, fonts, fallback, op);
 }
 
-/** Parses and analyses a content stream. */
-export function analysePage(bytes: Uint8Array, fonts: FontLookup): PageState {
+/**
+ * Parses and analyses a content stream. Without groups the page is read as new (lines and
+ * blocks from geometry); with them glyphs keep the lines and blocks they belonged to.
+ */
+export function analysePage(bytes: Uint8Array, fonts: FontLookup, groups?: GlyphGroups): PageState {
   const content = parseContent(bytes);
   const text = interpretText(content, fonts);
-  return { content, text, layout: layoutText(text) };
+  const layout = layoutText(text, groups);
+  return { content, text, layout, groups: groups ?? groupsOf(layout) };
+}
+
+/** The state after a successful edit: its glyphs keep their original lines and blocks. */
+export function analyseEdited(
+  state: PageState,
+  result: Extract<EditResult, { ok: true }>,
+  fonts: FontLookup,
+): PageState {
+  const groups = new Map<number, { line: number; block: number }>();
+  for (const [index, group] of state.groups) {
+    const next = result.glyphMap === undefined ? index : result.glyphMap(index);
+    if (next !== null) {
+      groups.set(next, group);
+    }
+  }
+  return analysePage(result.bytes, fonts, groups);
 }
 
 export interface AppliedEdits {
@@ -1329,7 +1503,7 @@ export function applyLineEdits(
     results.push(result);
     if (result.ok && result.patches.length > 0) {
       bytes = result.bytes;
-      state = analysePage(bytes, lookup);
+      state = analyseEdited(state, result, lookup);
       for (const name of result.fallbacks) {
         used.add(name);
       }

@@ -59,6 +59,34 @@ export interface TextLayout {
   readonly blocks: readonly TextBlock[];
 }
 
+/**
+ * The line and block a glyph belonged to in the page as first read. Edits carry it along, so
+ * text moved next to other text does not join it, and a line split by Enter stays in its block.
+ */
+export interface GlyphGroup {
+  readonly line: number;
+  readonly block: number;
+}
+
+/** Groups by glyph index. */
+export type GlyphGroups = ReadonlyMap<number, GlyphGroup>;
+
+/** The groups of a layout made without any (the page as first read). */
+export function groupsOf(layout: TextLayout): Map<number, GlyphGroup> {
+  const groups = new Map<number, GlyphGroup>();
+  for (const line of layout.lines) {
+    for (const unit of line.units) {
+      if (unit.glyph !== null) {
+        groups.set(unit.glyph, { line: line.index, block: line.block });
+      }
+    }
+  }
+  return groups;
+}
+
+/** Lines whose baselines are this close (user space) are ordered along the text. */
+const LINE_ORDER_EPSILON = 0.5;
+
 /** Shown (and edited) in place of a glyph whose meaning is unknown. */
 export const OBJECT_REPLACEMENT = '￼';
 
@@ -125,6 +153,8 @@ interface Draft {
   invisible: boolean;
   a0: number;
   a1: number;
+  /** Original line and block of the draft's glyphs (unknown for new glyphs only). */
+  group: GlyphGroup | undefined;
 }
 
 function extentAlong(glyph: PageGlyph, origin: Point, along: Vector): [number, number] {
@@ -356,6 +386,88 @@ function buildLine(draft: Draft, index: number, rules: readonly PageRule[]): Tex
   };
 }
 
+function blockOfLines(
+  lines: readonly TextLine[],
+  members: readonly number[],
+  index: number,
+): TextBlock | null {
+  const found = members.map((i) => lines[i]).filter((l): l is TextLine => l !== undefined);
+  const first = found[0];
+  if (first === undefined) {
+    return null;
+  }
+  const points = found.flatMap((l) => [...l.quad]);
+  const as = points.map((p) => dot(sub(p, first.origin), first.along));
+  const us = points.map((p) => dot(sub(p, first.origin), first.up));
+  return {
+    index,
+    lines: [...members],
+    quad: quadOf(
+      first.origin,
+      first.along,
+      first.side,
+      first.up,
+      Math.min(...as),
+      Math.max(...as),
+      Math.min(...us),
+      Math.max(...us),
+    ),
+  };
+}
+
+function withBlocks(
+  lines: readonly TextLine[],
+  blocks: TextBlock[],
+): { lines: TextLine[]; blocks: TextBlock[] } {
+  const blockOf = new Map<number, number>();
+  for (const block of blocks) {
+    for (const line of block.lines) {
+      blockOf.set(line, block.index);
+    }
+  }
+  return { lines: lines.map((l) => ({ ...l, block: blockOf.get(l.index) ?? -1 })), blocks };
+}
+
+/**
+ * Blocks kept as they were when the page was first read: lines of the same original block stay
+ * together wherever they are now, lines of different blocks never join. Lines of a block are
+ * ordered top to bottom (then along the text).
+ */
+function keepBlocks(
+  lines: readonly TextLine[],
+  owners: readonly (number | undefined)[],
+): { lines: TextLine[]; blocks: TextBlock[] } {
+  const byOwner = new Map<string, number[]>();
+  lines.forEach((line, i) => {
+    const owner = owners[i];
+    const key = owner === undefined ? `new:${line.index}` : `block:${owner}`;
+    byOwner.set(key, [...(byOwner.get(key) ?? []), line.index]);
+  });
+  const blocks: TextBlock[] = [];
+  for (const members of byOwner.values()) {
+    const reference = lines[members[0] ?? -1];
+    if (reference === undefined) {
+      continue;
+    }
+    const height = (l: TextLine): number => dot(sub(l.origin, reference.origin), reference.up);
+    const along = (l: TextLine): number => dot(sub(l.origin, reference.origin), reference.along);
+    const ordered = [...members].sort((a, b) => {
+      const la = lines[a];
+      const lb = lines[b];
+      if (la === undefined || lb === undefined) {
+        return 0;
+      }
+      const dh = height(lb) - height(la);
+      return Math.abs(dh) > LINE_ORDER_EPSILON ? dh : along(la) - along(lb);
+    });
+    const block = blockOfLines(lines, ordered, blocks.length);
+    if (block !== null) {
+      blocks.push(block);
+    }
+  }
+  return withBlocks(lines, blocks);
+}
+
 function groupBlocks(lines: TextLine[]): { lines: TextLine[]; blocks: TextBlock[] } {
   const blocks: TextBlock[] = [];
   const result: TextLine[] = [];
@@ -364,26 +476,9 @@ function groupBlocks(lines: TextLine[]): { lines: TextLine[]; blocks: TextBlock[
     if (current.length === 0) {
       return;
     }
-    const members = current.map((i) => lines[i]).filter((l): l is TextLine => l !== undefined);
-    const first = members[0];
-    if (first !== undefined) {
-      const points = members.flatMap((l) => [...l.quad]);
-      const as = points.map((p) => dot(sub(p, first.origin), first.along));
-      const us = points.map((p) => dot(sub(p, first.origin), first.up));
-      blocks.push({
-        index: blocks.length,
-        lines: [...current],
-        quad: quadOf(
-          first.origin,
-          first.along,
-          first.side,
-          first.up,
-          Math.min(...as),
-          Math.max(...as),
-          Math.min(...us),
-          Math.max(...us),
-        ),
-      });
+    const block = blockOfLines(lines, current, blocks.length);
+    if (block !== null) {
+      blocks.push(block);
     }
     current = [];
   };
@@ -412,24 +507,27 @@ function groupBlocks(lines: TextLine[]): { lines: TextLine[]; blocks: TextBlock[
     result.push(line);
   });
   flush();
-  const blockOf = new Map<number, number>();
-  for (const block of blocks) {
-    for (const line of block.lines) {
-      blockOf.set(line, block.index);
-    }
-  }
-  return { lines: result.map((l) => ({ ...l, block: blockOf.get(l.index) ?? -1 })), blocks };
+  return withBlocks(result, blocks);
 }
 
 /**
  * Lines (in one direction each, with superscripts, subscripts and stacked fractions on the same
  * line), inferred spaces and paragraphs of a page.
  */
-export function layoutText(text: PageText): TextLayout {
+export function layoutText(text: PageText, groups?: GlyphGroups): TextLayout {
   const drafts: Draft[] = [];
   for (const glyph of text.glyphs) {
-    const target = [...drafts].reverse().find((d) => fits(d, glyph));
+    const group = groups?.get(glyph.index);
+    // Glyphs of different original lines never share a line, however close they are now.
+    const target = [...drafts]
+      .reverse()
+      .find(
+        (d) =>
+          (group === undefined || d.group === undefined || d.group.line === group.line) &&
+          fits(d, glyph),
+      );
     if (target !== undefined) {
+      target.group ??= group;
       target.glyphs.push(glyph);
       const [a0, a1] = extentAlong(glyph, target.anchor.origin, target.along);
       target.a0 = Math.min(target.a0, a0);
@@ -451,9 +549,16 @@ export function layoutText(text: PageText): TextLayout {
       invisible: INVISIBLE_MODES.has(glyph.renderMode),
       a0,
       a1,
+      group,
     });
   }
-  return groupBlocks(drafts.map((draft, i) => buildLine(draft, i, text.rules)));
+  const lines = drafts.map((draft, i) => buildLine(draft, i, text.rules));
+  return groups === undefined
+    ? groupBlocks(lines)
+    : keepBlocks(
+        lines,
+        drafts.map((d) => d.group?.block),
+      );
 }
 
 const SUPERSCRIPTS: Readonly<Record<string, string>> = {

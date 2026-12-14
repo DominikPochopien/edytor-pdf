@@ -11,6 +11,7 @@ import type {
   PdfFontData,
 } from '../../domain/pdf-text';
 import {
+  analyseEdited,
   analysePage,
   glyphAxes,
   planTextOp,
@@ -173,7 +174,7 @@ export class TextEditStore {
       session.steps.push({
         edit,
         bytes: changed ? result.bytes : bytes,
-        state: changed ? analysePage(result.bytes, session.fonts) : state,
+        state: changed ? analyseEdited(state, result, session.fonts) : state,
         boundaries: changed ? boundaries.map((b) => mapOffset(b, result.patches)) : boundaries,
         result,
       });

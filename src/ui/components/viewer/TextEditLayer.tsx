@@ -254,7 +254,8 @@ export function TextEditLayer({ page, zoom, blockOnly = false }: TextEditLayerPr
         editor.exit();
         break;
       case 'Enter':
-        // In-place editing keeps the lines where they are.
+        // The text after the caret goes to a new line below (the following lines move down).
+        void editor.breakLine();
         break;
       default:
         handled = false;

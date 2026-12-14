@@ -3,8 +3,10 @@ import { TextEditCommand } from '../../application/commands';
 import { toAppError } from '../../application/errors';
 import type { PageTextView, TextLineView } from '../../application/ports';
 import type { DocumentId } from '../../domain/document';
+import type { Point } from '../../domain/geometry';
+import { pdfToDisplayMatrix } from '../../domain/geometry';
 import { textEditsOnPage } from '../../domain/objects';
-import type { LineEdit, PageTextOp, ScriptChoice } from '../../domain/pdf-text';
+import type { LineEdit, PageTextOp, ScriptChoice, TextBreak } from '../../domain/pdf-text';
 import { unitsToText } from '../../domain/pdf-text';
 import { logDev } from '../app/devLog';
 import type { AppServices } from '../app/services';
@@ -16,6 +18,11 @@ import { useViewerStore } from '../store/viewerStore';
 
 /** New page bitmaps are rendered this long after the last change (typing stays smooth). */
 const RENDER_DEBOUNCE_MS = 100;
+
+/** Line spacing used for a new line when the block has a single line (ems). */
+const DEFAULT_LINE_SPACING_EM = 1.2;
+/** A distance between baselines below this (ems) is not taken as the block's line spacing. */
+const MIN_LINE_SPACING_EM = 0.5;
 
 /** Edits of each page as last sent to the engine (to skip duplicate updates). */
 const synced = new Map<number, readonly PageTextOp[]>();
@@ -127,6 +134,74 @@ export interface TextEditor {
   readonly selectedText: () => string;
   /** Re-types the selection as superscript, subscript or normal text. */
   readonly setScript: (script: ScriptChoice) => Promise<void>;
+  /** Enter: the text after the caret goes to a new line, the following lines move down. */
+  readonly breakLine: () => Promise<void>;
+}
+
+const dotProduct = (a: Point, b: Point): number => a.x * b.x + a.y * b.y;
+
+/** Start of a line's text (display space). */
+function lineStart(line: TextLineView): Point {
+  const start = Math.min(...line.units.map((u) => u.start));
+  const along = Number.isFinite(start) ? start : 0;
+  return { x: line.origin.x + line.along.x * along, y: line.origin.y + line.along.y * along };
+}
+
+/**
+ * The glyph moves of a line break at `unit` of `line` (display space): the rest of the line goes
+ * to the start of a new line one line spacing below, the later lines of the block go down by the
+ * same spacing. Returns the first glyph that starts the new line (null: nothing after the caret).
+ */
+export function planLineBreak(
+  view: PageTextView,
+  line: TextLineView,
+  unit: number,
+): { moves: { glyphs: number[]; by: Point }[]; firstGlyph: number | null } {
+  const order = view.blocks[line.block]?.lines ?? [line.index];
+  const position = order.indexOf(line.index);
+  const next = view.lines[order[position + 1] ?? -1];
+  const previous = view.lines[order[position - 1] ?? -1];
+  const down = { x: -line.up.x, y: -line.up.y };
+  const spacing = (a: TextLineView, b: TextLineView): number =>
+    dotProduct({ x: b.origin.x - a.origin.x, y: b.origin.y - a.origin.y }, down);
+  let gap =
+    next !== undefined
+      ? spacing(line, next)
+      : previous !== undefined
+        ? spacing(previous, line)
+        : DEFAULT_LINE_SPACING_EM * line.em;
+  if (!(gap > MIN_LINE_SPACING_EM * line.em)) {
+    gap = DEFAULT_LINE_SPACING_EM * line.em;
+  }
+  const moves: { glyphs: number[]; by: Point }[] = [];
+  // Spaces right after the caret stay at the end of the old line.
+  const first = line.units.findIndex(
+    (u, i) => i >= unit && u.glyph !== null && u.text.trim() !== '',
+  );
+  const firstUnit = line.units[first];
+  let firstGlyph: number | null = null;
+  if (firstUnit !== undefined && firstUnit.glyph !== null) {
+    firstGlyph = firstUnit.glyph;
+    // The new line starts where the paragraph's lines start (the next line, or this one).
+    const target = lineStart(next ?? line);
+    const targetAlong = dotProduct(
+      { x: target.x - line.origin.x, y: target.y - line.origin.y },
+      line.along,
+    );
+    const along = targetAlong - firstUnit.start;
+    moves.push({
+      glyphs: line.units.slice(first).flatMap((u) => (u.glyph === null ? [] : [u.glyph])),
+      by: { x: line.along.x * along + down.x * gap, y: line.along.y * along + down.y * gap },
+    });
+  }
+  const later = order
+    .slice(position + 1)
+    .flatMap((index) => view.lines[index]?.units ?? [])
+    .flatMap((u) => (u.glyph === null ? [] : [u.glyph]));
+  if (later.length > 0) {
+    moves.push({ glyphs: later, by: { x: down.x * gap, y: down.y * gap } });
+  }
+  return { moves, firstGlyph };
 }
 
 /** Loads the text model of a page for the "edit text" tool. */
@@ -199,7 +274,7 @@ export function useTextEditor(): TextEditor {
     /** Waits until the engine has applied every edit sent so far. */
     const settled = (): Promise<unknown> => enqueue(() => Promise.resolve());
 
-    const run = (pageIndex: number, edit: LineEdit): Promise<PageTextView | undefined> => {
+    const run = (pageIndex: number, edit: PageTextOp): Promise<PageTextView | undefined> => {
       const documentId = useViewerStore.getState().document?.info.id;
       if (documentId === undefined) {
         return Promise.resolve(undefined);
@@ -291,6 +366,61 @@ export function useTextEditor(): TextEditor {
       await replaceSelection('', 'auto');
     };
 
+    const breakLine = async (): Promise<void> => {
+      let current = state();
+      let view = current === null ? undefined : viewOf(current.pageIndex);
+      if (current === null || view === undefined) {
+        return;
+      }
+      if (!selectionRange(current, view).empty) {
+        await replaceSelection('', 'auto');
+        current = state();
+        view = current === null ? undefined : viewOf(current.pageIndex);
+        if (current === null || view === undefined) {
+          return;
+        }
+      }
+      const line = view.lines[current.caret.line];
+      const page = useViewerStore.getState().document?.info.pages[current.pageIndex];
+      if (line === undefined || page === undefined) {
+        return;
+      }
+      const { moves, firstGlyph } = planLineBreak(view, line, current.caret.unit);
+      if (moves.length === 0) {
+        return;
+      }
+      // Display space → PDF user space (only the linear part matters for a vector).
+      const [a, b, c, d] = pdfToDisplayMatrix(page.cropBox, page.rotation);
+      const det = a * d - b * c;
+      const edit: TextBreak = {
+        kind: 'break',
+        moves: moves.map((move) => ({
+          glyphs: move.glyphs,
+          by: {
+            x: (d * move.by.x - c * move.by.y) / det,
+            y: (a * move.by.y - b * move.by.x) / det,
+          },
+        })),
+      };
+      const caretGlyph =
+        firstGlyph ?? line.units[current.caret.unit - 1]?.glyph ?? line.units[0]?.glyph ?? null;
+      const after = await run(current.pageIndex, edit);
+      if (after === undefined) {
+        return;
+      }
+      for (const candidate of after.lines) {
+        const index = candidate.units.findIndex((u) => u.glyph === caretGlyph);
+        if (index >= 0) {
+          const caret = {
+            line: candidate.index,
+            unit: firstGlyph === null ? candidate.units.length : index,
+          };
+          set({ pageIndex: current.pageIndex, block: candidate.block, caret, anchor: caret });
+          return;
+        }
+      }
+    };
+
     return {
       enter: async (pageIndex, line, unit) => {
         await settled();
@@ -371,6 +501,7 @@ export function useTextEditor(): TextEditor {
             .join('');
           await replaceSelection(text, script);
         }),
+      breakLine: () => serialized(breakLine),
     };
   }, [editor, textEditing, images]);
 }

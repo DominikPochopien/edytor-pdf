@@ -68,6 +68,67 @@ const HOVER_COLOR = 'rgba(47, 95, 208, 0.55)';
 const EDGE_PIXELS = 5;
 const TRANSPARENT = 'rgba(0, 0, 0, 0)';
 const HALF_TURN_DEGREES = 180;
+/** A dropped picture of PDF text is removed after this long even if no new bitmap came (ms). */
+const PREVIEW_TIMEOUT_MS = 10_000;
+/** The cover hiding the original text reaches this far past its frame (display points). */
+const COVER_PADDING = 0.75;
+const RGB_CHANNELS = 3;
+const RGBA_CHANNELS = 4;
+const OPAQUE = 255;
+const HEX_RADIX = 16;
+const HEX_DIGITS = 2;
+
+interface Placement {
+  readonly left: number;
+  readonly top: number;
+  readonly angle: number;
+}
+
+interface TextPreview {
+  /** The picture of the text that goes with the frame. */
+  readonly image: FabricImage;
+  /** Paper colour over the text's original place, so the text does not stay there. */
+  readonly cover: Rect;
+  /** Version of the page bitmap when the drag started; a newer one shows the moved text. */
+  readonly since: number;
+  /** Where the picture stays after the drop (until the new bitmap is on screen). */
+  pinned: Placement | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+/** The most common opaque colour along the edges of a picture (the paper around the text). */
+function paperColor(picture: HTMLCanvasElement): string {
+  const context = picture.getContext('2d');
+  if (context === null) {
+    return '#ffffff';
+  }
+  const { width, height } = picture;
+  const counts = new Map<string, number>();
+  const count = (data: Uint8ClampedArray): void => {
+    for (let i = 0; i + RGB_CHANNELS < data.length; i += RGBA_CHANNELS) {
+      if (data[i + RGB_CHANNELS] !== OPAQUE) {
+        continue;
+      }
+      const key = [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0]
+        .map((c) => c.toString(HEX_RADIX).padStart(HEX_DIGITS, '0'))
+        .join('');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  };
+  count(context.getImageData(0, 0, width, 1).data);
+  count(context.getImageData(0, height - 1, width, 1).data);
+  count(context.getImageData(0, 0, 1, height).data);
+  count(context.getImageData(width - 1, 0, 1, height).data);
+  let best = 'ffffff';
+  let most = 0;
+  for (const [key, n] of counts) {
+    if (n > most) {
+      best = key;
+      most = n;
+    }
+  }
+  return `#${best}`;
+}
 const MIN_POLYGON_POINTS = 3;
 
 type Gesture =
@@ -141,14 +202,16 @@ export class FabricObjectLayer implements ObjectLayer {
   private readonly guides: Path[] = [];
   /** PDF text frames by id. */
   private readonly proxies = new Map<string, Rect>();
-  /** Proxies showing a picture of their text (while dragged), with the bitmap version then. */
-  private readonly previews = new Map<
-    Rect,
-    { readonly image: FabricImage; readonly since: number }
-  >();
+  /** Proxies showing a picture of their text (while dragged and until the new bitmap). */
+  private readonly previews = new Map<Rect, TextPreview>();
+  /** Dropped pictures whose frame is gone (the block got a new id); kept until the bitmap. */
+  private orphanPreviews: TextPreview[] = [];
   private drawnVersion = 0;
   /** Pictures of PDF text taken when a drag starts, shown once it moves. */
-  private readonly pendingPreviews = new Map<Rect, FabricImage>();
+  private readonly pendingPreviews = new Map<
+    Rect,
+    { readonly image: FabricImage; readonly cover: Rect }
+  >();
   /** An eyedropper click is in progress: the selection it sets is not undone by Fabric. */
   private picking = false;
   private readonly hover: Rect;
@@ -278,9 +341,22 @@ export class FabricObjectLayer implements ObjectLayer {
       if (!wanted.has(id)) {
         this.canvas.remove(proxy);
         this.proxies.delete(id);
-        this.clearPreview(proxy);
+        const preview = this.previews.get(proxy);
+        if (preview !== undefined && preview.pinned !== null && drawn <= preview.since) {
+          this.previews.delete(proxy);
+          this.orphanPreviews.push(preview);
+        } else {
+          this.clearPreview(proxy);
+        }
       }
     }
+    this.orphanPreviews = this.orphanPreviews.filter((preview) => {
+      if (drawn > preview.since) {
+        this.removePreviewObjects(preview);
+        return false;
+      }
+      return true;
+    });
     proxies.forEach(({ id, frame }, index) => {
       let proxy = this.proxies.get(id);
       if (proxy === undefined) {
@@ -298,7 +374,14 @@ export class FabricObjectLayer implements ObjectLayer {
         this.proxies.set(id, proxy);
         this.canvas.add(proxy);
       }
-      if (!(proxy.group instanceof ActiveSelection)) {
+      const preview = this.previews.get(proxy);
+      if (preview !== undefined && preview.pinned !== null && drawn > preview.since) {
+        this.clearPreview(proxy);
+      }
+      // A dropped frame stays where it was dropped until the page shows the moved text (the
+      // text model may still describe the old place for a moment).
+      const waiting = (this.previews.get(proxy)?.pinned ?? null) !== null;
+      if (!(proxy.group instanceof ActiveSelection) && !waiting) {
         proxy.set({
           left: frame.center.x,
           top: frame.center.y,
@@ -307,10 +390,6 @@ export class FabricObjectLayer implements ObjectLayer {
           angle: frame.angle,
         });
         proxy.setCoords();
-      }
-      const preview = this.previews.get(proxy);
-      if (preview !== undefined && drawn > preview.since) {
-        this.clearPreview(proxy);
       }
       this.canvas.moveObjectTo(proxy, index);
     });
@@ -392,6 +471,11 @@ export class FabricObjectLayer implements ObjectLayer {
   dispose(): void {
     document.removeEventListener('pointerdown', this.onDocumentPointerDown, true);
     document.removeEventListener('keydown', this.onKeyDown);
+    for (const preview of [...this.previews.values(), ...this.orphanPreviews]) {
+      if (preview.timer !== null) {
+        clearTimeout(preview.timer);
+      }
+    }
     this.items.clear();
     void this.canvas.dispose().then(() => {
       this.element.remove();
@@ -479,7 +563,7 @@ export class FabricObjectLayer implements ObjectLayer {
    * While PDF text is dragged (and until the new page bitmap is shown), a picture of it, cut
    * from the page bitmap, goes with its frame.
    */
-  private preparePreview(proxy: Rect): FabricImage | null {
+  private preparePreview(proxy: Rect): { image: FabricImage; cover: Rect } | null {
     const page = this.callbacks.pageImage();
     if (page === null || this.previews.has(proxy) || this.pageSize.width === 0) {
       return null;
@@ -499,7 +583,7 @@ export class FabricObjectLayer implements ObjectLayer {
     context.rotate((-Number(placed.angle) * Math.PI) / HALF_TURN_DEGREES);
     context.translate(-placed.translateX, -placed.translateY);
     context.drawImage(page, 0, 0, this.pageSize.width, this.pageSize.height);
-    return new FabricImage(picture, {
+    const image = new FabricImage(picture, {
       originX: 'center',
       originY: 'center',
       scaleX: 1 / scale,
@@ -509,34 +593,99 @@ export class FabricObjectLayer implements ObjectLayer {
       objectCaching: false,
       excludeFromExport: true,
     });
+    const cover = new Rect({
+      originX: 'center',
+      originY: 'center',
+      left: placed.translateX,
+      top: placed.translateY,
+      angle: placed.angle,
+      width: proxy.width + 2 * COVER_PADDING,
+      height: proxy.height + 2 * COVER_PADDING,
+      fill: paperColor(picture),
+      strokeWidth: 0,
+      selectable: false,
+      evented: false,
+      objectCaching: false,
+      excludeFromExport: true,
+    });
+    return { image, cover };
   }
 
   /** Shows the pictures prepared when the drag started (only once something really moves). */
   private showPreviews(): void {
-    for (const [proxy, image] of this.pendingPreviews) {
-      this.previews.set(proxy, { image, since: this.drawnVersion });
+    for (const [proxy, { image, cover }] of this.pendingPreviews) {
+      // A new drag of text still waiting for its bitmap keeps the cover of the old place.
+      this.clearPreview(proxy);
+      this.previews.set(proxy, {
+        image,
+        cover,
+        since: this.drawnVersion,
+        pinned: null,
+        timer: null,
+      });
+      this.canvas.add(cover);
       this.canvas.add(image);
     }
     this.pendingPreviews.clear();
     this.syncPreviews();
   }
 
-  /** Pictures of dragged text follow their frames. */
+  /** Pictures of dragged text follow their frames (or stay where they were dropped). */
   private syncPreviews(): void {
-    for (const [proxy, { image }] of this.previews) {
-      const placed = util.qrDecompose(proxy.calcTransformMatrix());
-      image.set({ left: placed.translateX, top: placed.translateY, angle: placed.angle });
+    for (const [proxy, { image, cover, pinned }] of this.previews) {
+      const placed: Placement =
+        pinned ??
+        (() => {
+          const m = util.qrDecompose(proxy.calcTransformMatrix());
+          return { left: m.translateX, top: m.translateY, angle: m.angle };
+        })();
+      image.set(placed);
       image.setCoords();
+      // The cover lies under everything added; the picture above everything.
+      this.canvas.sendObjectToBack(cover);
       this.canvas.bringObjectToFront(image);
     }
+  }
+
+  /** The drop: pictures stay at their new place until the page bitmap shows the moved text. */
+  private pinPreviews(moved: boolean): void {
+    for (const [proxy, preview] of [...this.previews]) {
+      if (preview.pinned !== null) {
+        continue;
+      }
+      if (!moved) {
+        this.clearPreview(proxy);
+        continue;
+      }
+      const m = util.qrDecompose(proxy.calcTransformMatrix());
+      preview.pinned = { left: m.translateX, top: m.translateY, angle: m.angle };
+      preview.timer = setTimeout(() => {
+        if (this.previews.get(proxy) === preview) {
+          this.previews.delete(proxy);
+        }
+        this.orphanPreviews = this.orphanPreviews.filter((p) => p !== preview);
+        this.removePreviewObjects(preview);
+        this.canvas.requestRenderAll();
+      }, PREVIEW_TIMEOUT_MS);
+    }
+    this.syncPreviews();
+    this.canvas.requestRenderAll();
   }
 
   private clearPreview(proxy: Rect): void {
     const preview = this.previews.get(proxy);
     if (preview !== undefined) {
-      this.canvas.remove(preview.image);
+      this.removePreviewObjects(preview);
       this.previews.delete(proxy);
     }
+  }
+
+  private removePreviewObjects(preview: TextPreview): void {
+    if (preview.timer !== null) {
+      clearTimeout(preview.timer);
+    }
+    this.canvas.remove(preview.image);
+    this.canvas.remove(preview.cover);
   }
 
   /** Hover frame and cursor: the edge of a text frame moves it, its inside is text. */
@@ -656,7 +805,9 @@ export class FabricObjectLayer implements ObjectLayer {
           target instanceof ActiveSelection
             ? target.getObjects().flatMap((o) => this.ids.get(o) ?? [])
             : [this.ids.get(target) ?? ''];
-        if (action === 'drag' && (dx !== 0 || dy !== 0)) {
+        const moved = action === 'drag' && (dx !== 0 || dy !== 0);
+        this.pinPreviews(moved);
+        if (moved) {
           this.callbacks.onMove(ids, dx, dy);
         }
         return;
@@ -678,9 +829,9 @@ export class FabricObjectLayer implements ObjectLayer {
       const moved = target instanceof ActiveSelection ? target.getObjects() : [target];
       this.pendingPreviews.clear();
       for (const object of moved) {
-        const image = this.isProxy(object) ? this.preparePreview(object) : null;
-        if (image !== null && this.isProxy(object)) {
-          this.pendingPreviews.set(object, image);
+        const prepared = this.isProxy(object) ? this.preparePreview(object) : null;
+        if (prepared !== null && this.isProxy(object)) {
+          this.pendingPreviews.set(object, prepared);
         }
       }
     });
@@ -697,6 +848,8 @@ export class FabricObjectLayer implements ObjectLayer {
     this.canvas.on('mouse:up', () => {
       this.clearGuides();
       this.pendingPreviews.clear();
+      // A drag that ended without a move report (e.g. released outside) leaves no picture.
+      this.pinPreviews(false);
       this.picking = false;
     });
     this.canvas.on('text:editing:exited', ({ target }) => {
